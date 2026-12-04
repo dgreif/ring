@@ -36,8 +36,10 @@ Preconditions:
 ## Gotchas
 
 - Locks confirm asynchronously. `wait` on `LockCurrentState` after `set`.
-- The intercom's unlock is momentary. The plugin shows UNSECURED, then
-  SECURED again after about 5 seconds, whether or not Ring confirmed.
+- The intercom's unlock is momentary. HomeKit shows UNSECURED when Ring
+  acknowledges the request, then returns to SECURED after about 5 seconds
+  without sending a lock command. Overlapping unlock writes share one Ring
+  request. A Ring error is returned as a HomeKit write failure.
 - Intercom buzzer presses are throttled to one per 15 seconds on the Doorbell
   service, like camera doorbells. The StatelessProgrammableSwitch isn't
   throttled.

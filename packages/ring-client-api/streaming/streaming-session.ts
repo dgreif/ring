@@ -4,6 +4,7 @@ import {
   reservePorts,
   RtpSplitter,
 } from '@homebridge/camera-utils'
+import type { Observable, Subscription } from 'rxjs'
 import { firstValueFrom, ReplaySubject, Subject } from 'rxjs'
 import type { WebrtcConnection } from './webrtc-connection.ts'
 import { getFfmpegPath } from '../ffmpeg.ts'
@@ -19,6 +20,19 @@ export interface FfmpegOptions {
   audio?: SpawnInput[]
   stdoutCallback?: (data: Buffer) => void
   output: SpawnInput[]
+  /**
+   * End the whole call when this ffmpeg process exits. Defaults to true.
+   * Set to false when several consumers share one call, so that stopping
+   * one consumer's ffmpeg does not end the call for the others.
+   */
+  endCallOnExit?: boolean
+}
+
+export interface TranscodingHandle {
+  /** Stops this ffmpeg process and the packet forwarding that feeds it */
+  stop(): void
+  /** Emits once when this ffmpeg process exits or is stopped */
+  readonly onExit: Observable<void>
 }
 
 function getCleanSdp(sdp: string, includeVideo: boolean) {
@@ -97,7 +111,9 @@ export class StreamingSession extends Subscribed {
     )
   }
 
-  async startTranscoding(ffmpegOptions: FfmpegOptions) {
+  async startTranscoding(
+    ffmpegOptions: FfmpegOptions,
+  ): Promise<TranscodingHandle | undefined> {
     if (this.hasEnded) {
       return
     }
@@ -105,6 +121,7 @@ export class StreamingSession extends Subscribed {
     const videoPort = await this.reservePort(1),
       audioPort = await this.reservePort(1),
       transcodeVideoStream = ffmpegOptions.video !== false,
+      endCallOnExit = ffmpegOptions.endCallOnExit !== false,
       ringSdp = await Promise.race([
         firstValueFrom(this.connection.onCallAnswered),
         firstValueFrom(this.onCallEnded),
@@ -131,6 +148,22 @@ export class StreamingSession extends Subscribed {
       inputSdp = getCleanSdp(ringSdp, transcodeVideoStream)
         .replace(/m=audio \d+/, `m=audio ${audioPort}`)
         .replace(/m=video \d+/, `m=video ${videoPort}`),
+      onExit = new ReplaySubject<void>(1),
+      subscriptions: Subscription[] = []
+
+    let exited = false
+    const handleExit = () => {
+        if (exited) {
+          return
+        }
+        exited = true
+        subscriptions.forEach((subscription) => subscription.unsubscribe())
+        onExit.next()
+        onExit.complete()
+        if (endCallOnExit) {
+          this.callEnded()
+        }
+      },
       ff = new FfmpegProcess({
         ffmpegArgs: ffmpegInputArguments.concat(
           ...(ffmpegOptions.audio || ['-acodec', 'aac']),
@@ -141,15 +174,19 @@ export class StreamingSession extends Subscribed {
         ),
         ffmpegPath: getFfmpegPath(),
         stdoutCallback: ffmpegOptions.stdoutCallback,
-        exitCallback: () => this.callEnded(),
+        exitCallback: handleExit,
         logLabel: `From Ring (${this.camera.name})`,
         logger: {
           error: logError,
           info: logDebug,
         },
-      })
+      }),
+      stop = () => {
+        ff.stop()
+        handleExit()
+      }
 
-    this.addSubscriptions(
+    subscriptions.push(
       this.onAudioRtp
         .pipe(
           concatMap((rtp) => {
@@ -162,7 +199,7 @@ export class StreamingSession extends Subscribed {
     )
 
     if (transcodeVideoStream) {
-      this.addSubscriptions(
+      subscriptions.push(
         this.onVideoRtp
           .pipe(
             concatMap((rtp) => {
@@ -175,12 +212,15 @@ export class StreamingSession extends Subscribed {
       )
     }
 
-    this.onCallEnded.pipe(take(1)).subscribe(() => ff.stop())
+    subscriptions.push(this.onCallEnded.pipe(take(1)).subscribe(stop))
+    this.addSubscriptions(...subscriptions)
 
     ff.writeStdin(inputSdp)
 
     // Request a key frame now that ffmpeg is ready to receive
     this.requestKeyFrame()
+
+    return { stop, onExit: onExit.asObservable() }
   }
 
   async transcodeReturnAudio(ffmpegOptions: { input: SpawnInput[] }) {

@@ -73,6 +73,15 @@ export abstract class BaseAccessory<T extends { name: string }> {
     return service
   }
 
+  /** Keep services that a HAP controller created from being pruned */
+  markServicesInUse(...services: Service[]) {
+    services.forEach((service) => {
+      if (!this.servicesInUse.includes(service)) {
+        this.servicesInUse.push(service)
+      }
+    })
+  }
+
   registerObservableCharacteristic<U extends CharacteristicValue>({
     characteristicType,
     serviceType,

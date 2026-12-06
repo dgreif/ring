@@ -38,6 +38,14 @@ Preconditions:
 - Hide options need
   `$R launch fake --restart --scenario cameras-only --platform-config '{"hideCameraLight":true,"hideCameraSirenSwitch":true,"hideDoorbellSwitch":true,"hideCameraMotionSensor":true,"hideInHomeDoorbellSwitch":true}'`.
 - Proof is in `$R ring-state --section events`.
+- Shared cameras: `$R launch fake --restart --scenario shared-location`.
+  `Shared Door` (doorbell) and `Shared Hallway` (indoor cam) are on a location
+  shared with the account through Ring's User Permissions, so they are only
+  discovered through the v3 endpoints. In the fake, ding, motion and
+  snapshots behave as for owned cameras. On the real Ring cloud, an Advanced
+  role could subscribe to dings and motions and get snapshots. Other roles
+  may lack the `device_alerts_manage` operation, in which case the API skips
+  subscribing to notifications.
 
 - **Doorbell press.** Someone rings Front Door. Run `$R emit ding "Front Door"`. It returns `observed` with `Front Door/Doorbell/ProgrammableSwitchEvent` `SINGLE_PRESS`, and events show a `snapshot` for camera 1001.
 - **Motion.** Someone walks past Garage Cam. Run `$R emit motion "Garage Cam" --subtype human`. It returns `observed` with `MotionDetected` `1`. Run `$R wait "Garage Cam/MotionDetected" false --timeout 90` before the next motion.

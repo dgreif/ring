@@ -16,7 +16,7 @@ R="node .agents/skills/verify-ring/ring-ctl.ts"
 
 - `$R doctor` reports ok, then `$R launch fake` (or `launch live`) returns
   `"ok": true` with the expected accessory count (33 for `default`, 3 for
-  `cameras-only`).
+  `cameras-only`, 3 for `shared-location`).
 - Each `launch --restart` rebuilds fake state from the scenario, so every
   feature file starts from its listed scenario and config.
 - Drive only the session this checkout started. `status` and `doctor` show

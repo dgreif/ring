@@ -49,6 +49,7 @@ import type { RingRestClient } from './rest-client.ts'
 import { appApi, clientApi } from './rest-client.ts'
 import type { RingCamera } from './ring-camera.ts'
 import { getSearchQueryString } from './ring-camera.ts'
+import { getEventsFromHistory } from './shared-device-api.ts'
 import type { RingChime } from './ring-chime.ts'
 import { RingDevice } from './ring-device.ts'
 import type { RingIntercom } from './ring-intercom.ts'
@@ -480,6 +481,18 @@ export class Location extends Subscribed {
   }
 
   getCameraEvents(options: CameraEventOptions = {}) {
+    const sharedCameras = this.cameras.filter((camera) => camera.isShared)
+
+    if (sharedCameras.length && sharedCameras.length === this.cameras.length) {
+      // The legacy location events endpoint returns no events for locations
+      // shared through Ring's User Permissions
+      return getEventsFromHistory(
+        this.restClient,
+        sharedCameras.map((camera) => camera.id),
+        options,
+      )
+    }
+
     return this.restClient.request<CameraEventResponse>({
       url: clientApi(
         `locations/${this.id}/events${getSearchQueryString(options)}`,

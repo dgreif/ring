@@ -880,22 +880,24 @@ export interface CameraDeviceSettingsData {
 type HealthCategory =
   'very_poor' | 'poor' | 'good' | 'very_good' | 'unknown' | 'NA' | string | null
 
+// Fields can be null for devices shared through Ring's User Permissions, whose
+// health comes from the v3 device data, when Ring doesn't report them
 export interface ChimeHealth {
   id: number
-  wifi_name: string
+  wifi_name: string | null
   battery_percentage: HealthCategory
   battery_percentage_category: HealthCategory
   battery_voltage: number | null
   battery_voltage_category: HealthCategory
-  latest_signal_strength: number
+  latest_signal_strength: number | null
   latest_signal_category: HealthCategory
-  average_signal_strength: number
+  average_signal_strength: number | null
   average_signal_category: HealthCategory
-  firmware: Firmware
-  updated_at: 'string'
-  wifi_is_ring_network: boolean
+  firmware: Firmware | null
+  updated_at: string | null
+  wifi_is_ring_network: boolean | null
   packet_loss_category: HealthCategory
-  packet_loss_strength: number
+  packet_loss_strength: number | null
 }
 
 export interface CameraHealth extends ChimeHealth {
@@ -948,6 +950,93 @@ export interface CameraEventOptions {
   favorites?: boolean
   olderThanId?: string // alias for pagination_key
   pagination_key?: string
+}
+
+export interface EventHistoryMedia {
+  url: string | null
+  start_time: string
+  end_time: string
+  file_type: 'VIDEO' | 'THUMBNAIL' | string
+  custom_metadata?: { ding_id?: string } | null
+  [key: string]: unknown
+}
+
+export interface EventHistoryEvent {
+  source_id: string
+  event_id: string
+  start_time: string
+  end_time: string
+  event_type: string
+  duration_ms: number
+  state: string
+  recording_status: string
+  is_favorite: boolean
+  cv?: {
+    person_detected?: boolean | null
+    detection_type?: string | null
+    stream_broken?: boolean | null
+  } | null
+  visualizations?: {
+    cloud_media_visualization?: { media: EventHistoryMedia[] } | null
+  } | null
+  [key: string]: unknown
+}
+
+export interface EventHistoryResponse {
+  events: EventHistoryEvent[]
+  pagination_key?: string | null
+}
+
+/** Health included with each device in the v3 device_info response */
+export interface SharedDeviceHealth {
+  battery_percentage?: number | string
+  battery_percentage_category?: string
+  battery_voltage?: number
+  battery_voltage_category?: string
+  firmware_version?: string
+  firmware_version_status?: string
+  last_update_time?: number
+  packet_loss?: number
+  packet_loss_category?: string
+  rssi?: number
+  rssi_category?: string
+  transformer_voltage?: number
+  ext_power_state?: number
+  wifi_is_ring_network?: boolean
+  wifi_name?: string
+  [key: string]: unknown
+}
+
+/** A device from the v3 device_info response */
+export interface SharedDeviceData {
+  id: number
+  kind: string
+  description: string
+  location_id: string
+  owned?: boolean
+  operation_set?: string
+  [key: string]: unknown
+}
+
+/**
+ * Present on devices shared with this account through Ring's User Permissions
+ * (Standard or Advanced roles), which the legacy device endpoints don't serve
+ */
+export interface SharedDeviceAccess {
+  /**
+   * Operations this account may perform on the device, from the v3
+   * device_operation_sets.  Undefined when Ring didn't report them.
+   */
+  operations?: string[]
+}
+
+export interface RecordingDownloadResponse {
+  ding_id: string
+  file_type: string
+  device_id: string
+  status: 'pending' | 'done' | 'failed' | string
+  result_url: string
+  clip_id?: string
 }
 
 export interface VideoSearchResult {

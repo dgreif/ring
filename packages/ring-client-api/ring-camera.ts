@@ -6,6 +6,8 @@ import {
   type CameraEventOptions,
   type CameraEventResponse,
   type CameraHealth,
+  type RecordingDownloadResponse,
+  type SharedDeviceAccess,
   DoorbellType,
   type HistoryOptions,
   type PeriodicFootageResponse,
@@ -17,7 +19,11 @@ import {
   type PushNotification,
 } from './ring-types.ts'
 import type { RingRestClient } from './rest-client.ts'
-import { appApi, clientApi, deviceApi } from './rest-client.ts'
+import { appApi, clientApi, deviceApi, shareServiceApi } from './rest-client.ts'
+import {
+  getEventsFromHistory,
+  getSharedDeviceHealth,
+} from './shared-device-api.ts'
 import { BehaviorSubject, firstValueFrom, ReplaySubject, Subject } from 'rxjs'
 import {
   distinctUntilChanged,
@@ -177,15 +183,19 @@ export class RingCamera extends Subscribed {
   public isDoorbot
   private restClient
   private avoidSnapshotBatteryDrain
+  /** Set for devices shared through Ring's User Permissions */
+  private sharedAccess
 
   constructor(
     initialData: AnyCameraData,
     isDoorbot: boolean,
     restClient: RingRestClient,
     avoidSnapshotBatteryDrain: boolean,
+    sharedAccess?: SharedDeviceAccess,
   ) {
     super()
 
+    this.sharedAccess = sharedAccess
     this.initialData = initialData
     this.isDoorbot = isDoorbot
     this.restClient = restClient
@@ -219,6 +229,14 @@ export class RingCamera extends Subscribed {
       this.restClient.onSession
         .pipe(startWith(undefined), throttleTime(1000)) // Force this to run immediately, but don't double run if a session is created due to these api calls
         .subscribe(() => {
+          if (!this.canSubscribeToNotifications) {
+            logDebug(
+              initialData.description +
+                ' is shared with this account without the device_alerts_manage operation, so it cannot be subscribed to ding/motion notifications',
+            )
+            return
+          }
+
           this.subscribeToDingEvents().catch((e) => {
             logError(
               'Failed to subscribe ' +
@@ -238,6 +256,28 @@ export class RingCamera extends Subscribed {
           })
         }),
     )
+  }
+
+  /**
+   * True for devices shared with this account through Ring's User Permissions
+   * (Standard or Advanced roles) rather than owned by it
+   */
+  get isShared() {
+    return Boolean(this.sharedAccess)
+  }
+
+  /**
+   * Whether this account may perform an operation on a shared device.
+   * Undefined when Ring didn't report the operations, or the device is owned.
+   */
+  canPerformOperation(operation: string) {
+    const operations = this.sharedAccess?.operations
+    return operations ? operations.includes(operation) : undefined
+  }
+
+  // device_alerts_manage is needed to subscribe to ding/motion notifications
+  private get canSubscribeToNotifications() {
+    return this.canPerformOperation('device_alerts_manage') !== false
   }
 
   updateData(update: AnyCameraData) {
@@ -407,6 +447,10 @@ export class RingCamera extends Subscribed {
   }
 
   async getHealth() {
+    if (this.sharedAccess) {
+      return getSharedDeviceHealth(this.restClient, this.id)
+    }
+
     const response = await this.restClient.request<{
       device_health: CameraHealth
     }>({
@@ -476,6 +520,10 @@ export class RingCamera extends Subscribed {
   }
 
   getEvents(options: CameraEventOptions = {}) {
+    if (this.sharedAccess) {
+      return getEventsFromHistory(this.restClient, [this.id], options)
+    }
+
     return this.restClient.request<CameraEventResponse>({
       url: clientApi(
         `locations/${this.data.location_id}/devices/${
@@ -510,7 +558,62 @@ export class RingCamera extends Subscribed {
     })
   }
 
+  /**
+   * Asks Ring to prepare an mp4 for a recording and returns a short-lived
+   * download URL.  This is what the Ring app and website use.  It works for
+   * owned devices and for devices shared through Ring's User Permissions.
+   */
+  async getRecordingDownloadUrl(
+    dingIdStr: string,
+    { timeoutMs = 120_000, pollIntervalMs = 2_000 } = {},
+  ) {
+    const requestDownload = () =>
+        this.restClient.request<RecordingDownloadResponse>({
+          method: 'POST',
+          url: shareServiceApi('transcodings/downloads'),
+          json: {
+            ding_id: dingIdStr,
+            file_type: 'VIDEO',
+            send_push_notification: false,
+          },
+        }),
+      checkDownload = () =>
+        this.restClient.request<RecordingDownloadResponse>({
+          url: shareServiceApi(
+            `transcodings/downloads/${dingIdStr}?file_type=VIDEO`,
+          ),
+        }),
+      deadline = Date.now() + timeoutMs
+
+    let response = await requestDownload()
+
+    while (response.status !== 'done') {
+      if (response.status === 'failed') {
+        throw new Error(`Ring failed to prepare recording ${dingIdStr}`)
+      }
+      if (Date.now() > deadline) {
+        throw new Error(`Timed out waiting for recording ${dingIdStr}`)
+      }
+      await delay(pollIntervalMs)
+      response = await checkDownload()
+    }
+
+    if (!response.result_url) {
+      throw new Error(
+        `Ring prepared recording ${dingIdStr} without a download url`,
+      )
+    }
+
+    return response.result_url
+  }
+
   async getRecordingUrl(dingIdStr: string, { transcoded = false } = {}) {
+    if (this.sharedAccess) {
+      // The legacy dings endpoints answer 404 for shared devices.  Downloads
+      // from share_service are always transcoded.
+      return this.getRecordingDownloadUrl(dingIdStr)
+    }
+
     const path = transcoded ? 'recording' : 'share/play',
       response = await this.restClient.request<{ url: string }>({
         url: clientApi(`dings/${dingIdStr}/${path}?disable_redirect=true`),

@@ -1,5 +1,11 @@
 import type { RefreshTokenAuth, SessionOptions } from './rest-client.ts'
-import { clientApi, deviceApi, RingRestClient } from './rest-client.ts'
+import {
+  clientApi,
+  deviceApi,
+  deviceInfoApi,
+  locationInfoApi,
+  RingRestClient,
+} from './rest-client.ts'
 import { Location } from './location.ts'
 import type {
   BaseStation,
@@ -10,11 +16,18 @@ import type {
   OnvifCameraData,
   ProfileResponse,
   PushNotification,
+  SharedDeviceAccess,
+  SharedDeviceData,
   ThirdPartyGarageDoorOpener,
   UnknownDevice,
   UserLocation,
 } from './ring-types.ts'
-import { PushNotificationAction, RingDeviceType } from './ring-types.ts'
+import {
+  ChimeModel,
+  PushNotificationAction,
+  RingCameraKind,
+  RingDeviceType,
+} from './ring-types.ts'
 import type { AnyCameraData } from './ring-camera.ts'
 import { RingCamera } from './ring-camera.ts'
 import { RingChime } from './ring-chime.ts'
@@ -55,6 +68,11 @@ export class RingApi extends Subscribed {
   public readonly restClient
   public readonly onRefreshTokenUpdated
   public readonly options
+  /**
+   * Whether device_info/v3 returned devices shared through Ring's User
+   * Permissions.  Undefined until checked.  When false, polls skip the request.
+   */
+  private hasSharedDevices?: boolean
 
   constructor(options: RingApiOptions & RefreshTokenAuth) {
     super()
@@ -82,15 +100,7 @@ export class RingApi extends Subscribed {
   }
 
   async fetchRingDevices() {
-    const {
-        doorbots,
-        chimes,
-        authorized_doorbots: authorizedDoorbots,
-        stickup_cams: stickupCams,
-        base_stations: baseStations,
-        beams_bridges: beamBridges,
-        other: otherDevices,
-      } = await this.restClient.request<{
+    const legacyDevices = await this.restClient.request<{
         doorbots: CameraData[]
         chimes: ChimeData[]
         authorized_doorbots: CameraData[]
@@ -104,10 +114,56 @@ export class RingApi extends Subscribed {
           | UnknownDevice
         )[]
       }>({ url: clientApi('ring_devices') }),
+      // Copy the arrays so that shared devices can be added without mutating
+      // the response
+      doorbots = [...legacyDevices.doorbots],
+      chimes = [...legacyDevices.chimes],
+      authorizedDoorbots = [...legacyDevices.authorized_doorbots],
+      stickupCams = [...legacyDevices.stickup_cams],
+      baseStations = legacyDevices.base_stations,
+      beamBridges = legacyDevices.beams_bridges,
+      otherDevices = [...legacyDevices.other],
+      { devices: sharedDevices, access: sharedDeviceAccess } =
+        await this.fetchSharedRingDevices([
+          ...doorbots,
+          ...chimes,
+          ...authorizedDoorbots,
+          ...stickupCams,
+          ...baseStations,
+          ...beamBridges,
+          ...otherDevices,
+        ]),
       onvifCameras = [] as OnvifCameraData[],
       intercoms = [] as IntercomHandsetData[],
       thirdPartyGarageDoorOpeners = [] as ThirdPartyGarageDoorOpener[],
-      unknownDevices = [] as UnknownDevice[]
+      unknownDevices = [] as UnknownDevice[],
+      knownOtherKinds = Object.values(RingDeviceType) as string[]
+
+    // Shared devices are missing from the legacy ring_devices response, so
+    // sort them into the same groups it uses
+    sharedDevices.forEach((device) => {
+      const kind = device.kind
+
+      if (Object.hasOwn(ChimeModel, kind)) {
+        chimes.push(device as unknown as ChimeData)
+      } else if (kind === RingDeviceType.OnvifCamera) {
+        // grouped with onvif cameras below
+        otherDevices.push(device as unknown as OnvifCameraData)
+      } else if (Object.hasOwn(RingCameraKind, kind)) {
+        if (/^(doorbot|doorbell|lpd|jbox|cocoa_doorbell)/.test(kind)) {
+          doorbots.push(device as unknown as CameraData)
+        } else {
+          stickupCams.push(device as unknown as CameraData)
+        }
+      } else {
+        if (!knownOtherKinds.includes(kind)) {
+          logDebug(
+            `Shared device ${device.description} has an unknown kind (${kind}), so it is not supported`,
+          )
+        }
+        otherDevices.push(device as unknown as UnknownDevice)
+      }
+    })
 
     otherDevices.forEach((device) => {
       switch (device.kind) {
@@ -144,6 +200,7 @@ export class RingApi extends Subscribed {
       thirdPartyGarageDoorOpeners,
       intercoms,
       unknownDevices,
+      sharedDeviceAccess,
     }
   }
 
@@ -394,12 +451,88 @@ export class RingApi extends Subscribed {
     }
   }
 
-  async fetchRawLocations() {
-    const { user_locations: rawLocations } = await this.restClient.request<{
-      user_locations: UserLocation[]
-    }>({ url: deviceApi('locations') })
+  /**
+   * Devices shared with this account through Ring's User Permissions
+   * (Standard or Advanced roles).  These are returned by device_info/v3 but
+   * not by the legacy clients_api/ring_devices endpoint.
+   */
+  private async fetchSharedRingDevices(knownDevices: { id: number }[]) {
+    const noSharedDevices = {
+      devices: [] as SharedDeviceData[],
+      access: new Map<number, SharedDeviceAccess>(),
+    }
 
-    if (!rawLocations) {
+    if (this.hasSharedDevices === false) {
+      // Checked on the first fetch.  Skip the extra request when polling
+      // accounts that only have devices visible to the legacy endpoint.
+      return noSharedDevices
+    }
+
+    const knownIds = new Set(knownDevices.map((device) => device.id))
+
+    try {
+      const { devices, device_operation_sets: operationSets } =
+          await this.restClient.request<{
+            devices?: SharedDeviceData[]
+            device_operation_sets?: Record<string, Record<string, unknown>>
+          }>({ url: deviceInfoApi('devices') }),
+        sharedDevices = (devices || []).filter(
+          (device) => !knownIds.has(device.id) && device.owned !== true,
+        ),
+        access = new Map<number, SharedDeviceAccess>()
+
+      for (const device of sharedDevices) {
+        const operations =
+          device.operation_set && operationSets?.[device.operation_set]
+
+        access.set(device.id, {
+          operations: operations ? Object.keys(operations) : undefined,
+        })
+      }
+
+      this.hasSharedDevices = sharedDevices.length > 0
+      return { devices: sharedDevices, access }
+    } catch (e) {
+      // rest-client already logged the failure.  Keep polling for shared
+      // devices that were found before, but don't retry on every poll for
+      // accounts that never had any.
+      this.hasSharedDevices ??= false
+      logDebug('Failed to fetch devices from device_info/v3')
+      logDebug(e)
+      return noSharedDevices
+    }
+  }
+
+  /**
+   * Locations visible through the v3 location_info endpoint but not through
+   * the legacy devices/v1/locations endpoint (e.g. locations shared via roles).
+   */
+  private async fetchSharedRawLocations(knownLocations: UserLocation[]) {
+    const knownIds = new Set(knownLocations.map((l) => l.location_id))
+
+    try {
+      const { user_locations: locations } = await this.restClient.request<{
+        user_locations?: UserLocation[]
+      }>({ url: locationInfoApi('locations') })
+
+      return (locations || []).filter((l) => !knownIds.has(l.location_id))
+    } catch (e) {
+      logDebug('Failed to fetch locations from location_info/v3')
+      logDebug(e)
+      return []
+    }
+  }
+
+  async fetchRawLocations() {
+    const { user_locations: legacyLocations } = await this.restClient.request<{
+        user_locations?: UserLocation[]
+      }>({ url: deviceApi('locations') }),
+      rawLocations = [
+        ...(legacyLocations || []),
+        ...(await this.fetchSharedRawLocations(legacyLocations || [])),
+      ]
+
+    if (!rawLocations.length) {
       throw new Error(
         'The Ring account which you used to generate a refresh token does not have any associated locations.  Please use an account that has access to at least one location.',
       )
@@ -424,6 +557,7 @@ export class RingApi extends Subscribed {
         baseStations,
         beamBridges,
         intercoms,
+        sharedDeviceAccess,
       } = await this.fetchRingDevices(),
       locationIdsWithHubs = [...baseStations, ...beamBridges].map(
         (x) => x.location_id,
@@ -437,9 +571,13 @@ export class RingApi extends Subscribed {
               data.kind.startsWith('doorbell'),
             this.restClient,
             this.options.avoidSnapshotBatteryDrain || false,
+            sharedDeviceAccess.get(data.id),
           ),
       ),
-      ringChimes = chimes.map((data) => new RingChime(data, this.restClient)),
+      ringChimes = chimes.map(
+        (data) =>
+          new RingChime(data, this.restClient, sharedDeviceAccess.get(data.id)),
+      ),
       ringIntercoms = intercoms.map(
         (data) => new RingIntercom(data, this.restClient),
       ),

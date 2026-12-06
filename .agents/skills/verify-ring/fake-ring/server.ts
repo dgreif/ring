@@ -160,6 +160,8 @@ export async function startFakeRing({
     hubClients = new Set<HubClient>(),
     pushClients = new Set<ServerResponse>(),
     pushTokens: string[] = [],
+    // Events for the v3 history, newest first, added by `ring-ctl emit`
+    historyEvents: any[] = [],
     // Injected Ring errors (`ring-ctl emit ring-error`) to exercise the
     // plugin's failure paths. Each fails the next `remaining` matches.
     faults: {
@@ -212,7 +214,38 @@ export async function startFakeRing({
       ...devices.authorized_doorbots,
       ...devices.stickup_cams,
       ...devices.other.filter((d) => d.kind && !d.kind.startsWith('intercom')),
+      ...sharedDevices().filter((d) => !String(d.kind).startsWith('chime')),
     ]
+  }
+
+  function sharedDevices() {
+    return scenario.sharedDevices ?? []
+  }
+
+  function healthResponse(id: number) {
+    return {
+      device_health: {
+        id,
+        wifi_name: 'fake-wifi',
+        battery_percentage: 87,
+        battery_percentage_category: 'good',
+        battery_voltage: null,
+        battery_voltage_category: null,
+        latest_signal_strength: -50,
+        latest_signal_category: 'good',
+        average_signal_strength: -50,
+        average_signal_category: 'good',
+        firmware: 'Up To Date',
+        updated_at: new Date().toISOString(),
+        wifi_is_ring_network: false,
+        packet_loss_category: 'good',
+        packet_loss_strength: 0,
+      },
+    }
+  }
+
+  function isSharedDevice(id: string | number) {
+    return sharedDevices().some((d) => String(d.id) === String(id))
   }
 
   function findDevice(id: string | number) {
@@ -222,6 +255,7 @@ export async function startFakeRing({
       ...devices.chimes,
       ...devices.other,
       ...devices.base_stations,
+      ...sharedDevices(),
     ].find((d) => String(d.id) === String(id))
   }
 
@@ -489,6 +523,30 @@ export async function startFakeRing({
     }
   }
 
+  function recordHistoryEvent(
+    notification: ReturnType<typeof buildDingNotification>,
+  ) {
+    const { device, event } = notification.data,
+      startTime = event.ding.created_at
+    historyEvents.unshift({
+      source_id: String(device.id),
+      event_id: event.ding.id,
+      start_time: startTime,
+      end_time: new Date(Date.parse(startTime) + 30_000).toISOString(),
+      event_type: event.eventito.type,
+      duration_ms: 30_000,
+      state: 'timed_out',
+      recording_status: 'ready',
+      is_favorite: false,
+      cv: {
+        person_detected: event.ding.detection_type === 'human',
+        detection_type: event.ding.detection_type ?? null,
+        stream_broken: false,
+      },
+    })
+    historyEvents.splice(100)
+  }
+
   function json(res: ServerResponse, status: number, body: unknown) {
     const payload = Buffer.from(JSON.stringify(body ?? {}))
     res.writeHead(status, {
@@ -562,6 +620,89 @@ export async function startFakeRing({
       method: 'GET',
       pattern: /^\/clients_api\/ring_devices$/,
       handler: () => scenario.ringDevices,
+    },
+    {
+      method: 'GET',
+      pattern: /^\/location_info\/v3\/locations$/,
+      handler: () => ({
+        user_locations: [
+          ...scenario.locations,
+          ...(scenario.sharedLocations ?? []),
+        ],
+      }),
+    },
+    {
+      method: 'GET',
+      pattern: /^\/device_info\/v3\/devices$/,
+      handler: () => {
+        const devices = scenario.ringDevices
+        return {
+          devices: [
+            ...devices.doorbots,
+            ...devices.authorized_doorbots,
+            ...devices.stickup_cams,
+            ...devices.chimes,
+            ...devices.base_stations,
+            ...devices.beams_bridges,
+            ...devices.other,
+            ...sharedDevices(),
+          ],
+        }
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/device_info\/v3\/devices\/(\d+)$/,
+      handler: (match, { res }) => {
+        const device = findDevice(match[1])
+        if (!device) {
+          json(res, 404, { error: 'No device found' })
+          return
+        }
+        return { device }
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/evm\/v3\/history\/devices$/,
+      handler: (_, { query }) => {
+        const sourceIds = (query.get('source_ids') ?? '').split(','),
+          eventTypes = query.get('event_types'),
+          limit = Number(query.get('limit') ?? 50)
+        return {
+          events: historyEvents
+            .filter(
+              (e) =>
+                sourceIds.includes(e.source_id) &&
+                (!eventTypes || eventTypes.split(',').includes(e.event_type)),
+            )
+            .slice(0, limit),
+          pagination_key: null,
+        }
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/share_service\/v2\/transcodings\/downloads$/,
+      handler: (_, { body }) => {
+        recordEvent('recording-download-requested', { dingId: body?.ding_id })
+        return {
+          ding_id: body?.ding_id,
+          file_type: body?.file_type,
+          status: 'pending',
+          result_url: '',
+        }
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/share_service\/v2\/transcodings\/downloads\/(\d+)$/,
+      handler: (match, { query }) => ({
+        ding_id: match[1],
+        file_type: query.get('file_type'),
+        status: 'done',
+        result_url: `https://filestore.fake-ring.invalid/${match[1]}.mp4`,
+      }),
     },
     {
       method: 'GET',
@@ -669,25 +810,7 @@ export async function startFakeRing({
     {
       method: 'GET',
       pattern: /^\/clients_api\/(doorbots|chimes)\/(\d+)\/health$/,
-      handler: (match) => ({
-        device_health: {
-          id: Number(match[2]),
-          wifi_name: 'fake-wifi',
-          battery_percentage: 87,
-          battery_percentage_category: 'good',
-          battery_voltage: null,
-          battery_voltage_category: null,
-          latest_signal_strength: -50,
-          latest_signal_category: 'good',
-          average_signal_strength: -50,
-          average_signal_category: 'good',
-          firmware: 'Up To Date',
-          updated_at: new Date().toISOString(),
-          wifi_is_ring_network: false,
-          packet_loss_category: 'good',
-          packet_loss_strength: 0,
-        },
-      }),
+      handler: (match) => healthResponse(Number(match[2])),
     },
     {
       method: 'GET',
@@ -867,6 +990,7 @@ export async function startFakeRing({
           body.subtype,
         ),
         delivered = sendPush(notification)
+      recordHistoryEvent(notification)
       recordEvent('push-sent', {
         kind: body.kind,
         cameraId: camera.id,
@@ -1044,6 +1168,23 @@ export async function startFakeRing({
         json(res, fault.status, {
           error: `Injected by ring-ctl emit ring-error (${fault.status})`,
         })
+        return
+      }
+
+      // Like the real Ring cloud, the legacy per-device endpoints don't know
+      // devices shared through user permissions.  Subscribing to their dings
+      // and motions does work.
+      const legacyDevice =
+        /^\/clients_api\/(?:doorbots|chimes)\/(\d+)(?:\/(.*))?$/.exec(path) ??
+        /^\/clients_api\/locations\/[^/]+\/devices\/(\d+)\/.*$/.exec(path)
+      if (
+        legacyDevice &&
+        isSharedDevice(legacyDevice[1]) &&
+        !/^(motions_)?(un)?subscribe$/.test(legacyDevice[2] ?? '')
+      ) {
+        record.status = 404
+        log({ request: record, sharedDevice: true })
+        json(res, 404, { error: 'No device found' })
         return
       }
 

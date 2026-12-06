@@ -23,5 +23,15 @@ export interface FakeScenario {
     other: any[]
   }
   hubs: FakeHub[]
+  /**
+   * Locations and devices shared with the account through Ring's User
+   * Permissions (Standard or Advanced roles). Like the real Ring cloud, the
+   * fake only returns them from the v3 location_info and device_info
+   * endpoints, and the legacy clients_api per-device endpoints (health,
+   * events, settings, lights, sirens) answer 404 for them. Subscribing to
+   * their dings and motions works, as it does for an Advanced role.
+   */
+  sharedLocations?: any[]
+  sharedDevices?: any[]
   locationModes: Record<string, { mode: string; readOnly: boolean }>
 }

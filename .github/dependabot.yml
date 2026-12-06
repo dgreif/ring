@@ -1,6 +1,6 @@
 updates:
 - cooldown:
-    default-days: 3 # Matches minimumReleaseAge in pnpm-workspace.yaml.
+    default-days: 7 # Matches minimumReleaseAge in pnpm-workspace.yaml.
   directory: /
   groups:
     all-dependencies:
@@ -10,7 +10,7 @@ updates:
   schedule:
     interval: weekly
 - cooldown:
-    default-days: 3
+    default-days: 7 # Matches minimumReleaseAge in pnpm-workspace.yaml.
   directory: /
   groups:
     all-dependencies:

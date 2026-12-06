@@ -11,7 +11,7 @@ This repo uses [pnpm](https://pnpm.io), not npm. Install pnpm 12 ([instructions]
 
 Commit `pnpm-lock.yaml` with dependency changes. Its [two-document format](https://pnpm.io/lockfile) is intentional: the first document pins pnpm itself, and the second locks all workspace dependencies. Keep both; CI uses `pnpm install --frozen-lockfile` and rejects stale pins or dependency declarations.
 
-CI caches pnpm's content-addressable store, not `node_modules`. Compared with npm's download cache, it can reuse unpacked files and compatible install-script outputs, but the cache can be larger and slower to restore. The three-day release-age policy still applies, including during frozen installs.
+CI caches pnpm's content-addressable store, not `node_modules`. Compared with npm's download cache, it can reuse unpacked files and compatible install-script outputs, but the cache can be larger and slower to restore. The seven-day release-age policy still applies, including during frozen installs.
 
 This is a contributor tooling change. Users can continue installing `homebridge-ring` through Homebridge or npm, and `ring-client-api` with their preferred package manager.
 

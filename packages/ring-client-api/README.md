@@ -39,9 +39,9 @@ NODE_OPTIONS=--trace-deprecation npx -p ring-client-api ring-auth-cli
 
 If Homebridge reports `Refresh token is not valid. Unable to authenticate with
 Ring servers`, check that `refreshToken` is present and non-empty in its
-configuration. The same message can also follow a failed refresh-token request,
-including a token rejected by Ring. Check preceding log entries for the original
-request error before deciding whether a new token is needed.
+configuration. The same message can also follow a token rejected by Ring; check
+preceding log entries for the original request error. Other refresh failures,
+such as service errors, retain the existing token and report the request error.
 
 ```js
 import { RingApi } from 'ring-client-api'

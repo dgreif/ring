@@ -46,15 +46,20 @@ export function getRecordingOptions(): CameraRecordingOptions {
         profiles: [H264Profile.BASELINE, H264Profile.MAIN, H264Profile.HIGH],
         levels: [H264Level.LEVEL3_1, H264Level.LEVEL3_2, H264Level.LEVEL4_0],
       },
+      // the sizes HAP-NodeJS's own HKSV example offers; HomeKit picks one,
+      // but Ring's video is copied at its own size either way
       resolutions: [
-        [1920, 1080, 30],
-        [1536, 1536, 30],
-        [1280, 720, 30],
-        [1024, 768, 30],
-        [640, 480, 30],
-        [640, 360, 30],
-        [480, 360, 30],
+        [320, 180, 30],
         [320, 240, 15],
+        [320, 240, 30],
+        [480, 270, 30],
+        [480, 360, 30],
+        [640, 360, 30],
+        [640, 480, 30],
+        [1280, 720, 30],
+        [1280, 960, 30],
+        [1920, 1080, 30],
+        [1600, 1200, 30],
       ],
     },
     audio: {
@@ -62,10 +67,11 @@ export function getRecordingOptions(): CameraRecordingOptions {
         {
           type: hap.AudioRecordingCodecType.AAC_LC,
           audioChannels: 1,
+          bitrateMode: hap.AudioBitrate.VARIABLE,
           samplerate: [
-            AudioRecordingSamplerate.KHZ_16,
-            AudioRecordingSamplerate.KHZ_24,
             AudioRecordingSamplerate.KHZ_32,
+            AudioRecordingSamplerate.KHZ_44_1,
+            AudioRecordingSamplerate.KHZ_48,
           ],
         },
       ],
@@ -86,7 +92,7 @@ export function getAudioSettings(
   const { samplerate, bitrate } = configuration.audioCodec
 
   return {
-    sampleRate: samplerateHz[samplerate] ?? 16000,
+    sampleRate: samplerateHz[samplerate] ?? 32000,
     bitrateKbps: bitrate > 0 ? bitrate : 32,
   }
 }

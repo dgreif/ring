@@ -160,7 +160,7 @@ const configuration: any = {
   audioCodec: {
     type: hap.AudioRecordingCodecType.AAC_LC,
     audioChannels: 1,
-    samplerate: hap.AudioRecordingSamplerate.KHZ_16,
+    samplerate: hap.AudioRecordingSamplerate.KHZ_32,
     bitrate: 32,
   },
 }
@@ -253,7 +253,7 @@ describe.skipIf(!hasFfmpeg)('HomeKit Secure Video recording', () => {
         expect.objectContaining({
           codec_type: 'audio',
           codec_name: 'aac',
-          sample_rate: '16000',
+          sample_rate: '32000',
         }),
       ]),
     )

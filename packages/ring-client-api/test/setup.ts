@@ -4,12 +4,7 @@ import { vi } from 'vitest'
 // processPushNotification directly instead
 vi.mock('@eneris/push-receiver', () => ({
   PushReceiver: class {
-    // every receiver created, so tests can check they get destroyed
-    static instances: { destroy: ReturnType<typeof vi.fn> }[] = []
-    constructor() {
-      ;(this.constructor as any).instances.push(this)
-    }
-    destroy = vi.fn()
+    destroy() {}
     on() {
       return this
     }

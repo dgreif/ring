@@ -51,6 +51,14 @@ export interface RingApiOptions extends SessionOptions {
   }
 }
 
+// destroy() rejects the receiver's ready promise ("Client destroyed") if it hasn't
+// connected yet. Nothing else waits on that promise, so handle the rejection here
+// rather than leave it unhandled
+function destroyPushReceiver(pushReceiver: PushReceiver) {
+  pushReceiver.whenReady.catch(() => {})
+  pushReceiver.destroy()
+}
+
 export class RingApi extends Subscribed {
   public readonly restClient
   public readonly onRefreshTokenUpdated
@@ -328,7 +336,7 @@ export class RingApi extends Subscribed {
 
     if (this.disconnected) {
       // disconnect() ran while the receiver was registering, before it had a socket to close
-      pushReceiver.destroy()
+      destroyPushReceiver(pushReceiver)
       return
     }
 
@@ -525,8 +533,10 @@ export class RingApi extends Subscribed {
 
   disconnect() {
     this.disconnected = true
-    this.pushReceiver?.destroy()
-    this.pushReceiver = undefined
+    if (this.pushReceiver) {
+      destroyPushReceiver(this.pushReceiver)
+      this.pushReceiver = undefined
+    }
     this.unsubscribe()
     if (!this.locationsPromise) {
       return

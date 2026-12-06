@@ -21,7 +21,25 @@ If you are having issues, please look for related articles in the [wiki](https:/
 
 ## Setup and Config
 
-First, generate a `refreshToken` using the instructions in the [Refresh Tokens Wiki](https://github.com/dgreif/ring/wiki/Refresh-Tokens)
+First, generate a `refreshToken` using the instructions in the [Refresh Tokens Wiki](https://github.com/dgreif/ring/wiki/Refresh-Tokens):
+
+```sh
+npx -p ring-client-api ring-auth-cli
+```
+
+The CLI asks for your Ring account email at `Email:` and then your Ring account
+password at `Password:`. There is no separate username prompt; your email is
+the username. Password input is hidden. To pass Node options such as
+`--trace-deprecation`, set them before launching the CLI, for example:
+
+```sh
+NODE_OPTIONS=--trace-deprecation npx -p ring-client-api ring-auth-cli
+```
+
+If Homebridge reports `Refresh token is not valid. Unable to authenticate with
+Ring servers`, check that `refreshToken` is present and non-empty in its
+configuration. This message is raised locally when no refresh token is
+provided; it is different from Ring rejecting a provided token.
 
 ```js
 import { RingApi } from 'ring-client-api'

@@ -2,6 +2,7 @@ import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
 import { InvalidAuthResponseError, RingRestClient } from '../rest-client.ts'
 import { clearTimeouts, getHardwareId, toBase64 } from '../util.ts'
+import * as util from '../util.ts'
 import { firstValueFrom } from 'rxjs'
 import {
   afterAll,
@@ -327,6 +328,55 @@ describe('getAuth', () => {
       await wrapRefreshToken(secondRefreshToken),
     )
   })
+
+  it('reports an empty refresh token without making a token request', async () => {
+    let requests = 0
+    server.use(
+      http.post('https://oauth.ring.com/oauth/token', () => {
+        requests++
+        return HttpResponse.json({})
+      }),
+    )
+    client = new RingRestClient({ refreshToken: '' })
+
+    await expect(client.getAuth()).rejects.toThrow(
+      'Refresh token is not valid.  Unable to authenticate with Ring servers.',
+    )
+    expect(requests).toBe(0)
+  })
+
+  it.each([401, 503])(
+    'reports a failed refresh request with status %i before the invalid token error',
+    async (status) => {
+      let requests = 0
+      server.use(
+        http.post('https://oauth.ring.com/oauth/token', () => {
+          requests++
+          return HttpResponse.json({ error: 'mock_failure' }, { status })
+        }),
+      )
+      const logError = vi.spyOn(util, 'logError').mockImplementation(() => {})
+      client = new RingRestClient({ refreshToken: 'mock-token' })
+
+      try {
+        await expect(client.getAuth()).rejects.toThrow(
+          'Refresh token is not valid.  Unable to authenticate with Ring servers.',
+        )
+        expect(requests).toBe(1)
+        expect(logError).toHaveBeenCalledWith(
+          expect.objectContaining({
+            response: expect.objectContaining({
+              status,
+              body: { error: 'mock_failure' },
+            }),
+          }),
+        )
+        expect(client.refreshToken).toBeUndefined()
+      } finally {
+        logError.mockRestore()
+      }
+    },
+  )
 
   it('should emit an event when a new refresh token is created', async () => {
     client = new RingRestClient({

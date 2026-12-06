@@ -29,8 +29,9 @@ npx -p ring-client-api ring-auth-cli
 
 The CLI asks for your Ring account email at `Email:` and then your Ring account
 password at `Password:`. There is no separate username prompt; your email is
-the username. Password input is hidden. To pass Node options such as
-`--trace-deprecation`, set them before launching the CLI, for example:
+the username. This version hides password input, but older versions may show it
+in the terminal. To pass Node options such as `--trace-deprecation`, set them
+before launching the CLI, for example:
 
 ```sh
 NODE_OPTIONS=--trace-deprecation npx -p ring-client-api ring-auth-cli
@@ -38,8 +39,9 @@ NODE_OPTIONS=--trace-deprecation npx -p ring-client-api ring-auth-cli
 
 If Homebridge reports `Refresh token is not valid. Unable to authenticate with
 Ring servers`, check that `refreshToken` is present and non-empty in its
-configuration. This message is raised locally when no refresh token is
-provided; it is different from Ring rejecting a provided token.
+configuration. The same message can also follow a failed refresh-token request,
+including a token rejected by Ring. Check preceding log entries for the original
+request error before deciding whether a new token is needed.
 
 ```js
 import { RingApi } from 'ring-client-api'

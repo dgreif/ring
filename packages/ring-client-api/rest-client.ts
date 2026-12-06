@@ -53,6 +53,10 @@ const fetchAgent = new Agent({
   clientApiBaseUrl = 'https://api.ring.com/clients_api/',
   deviceApiBaseUrl = 'https://api.ring.com/devices/v1/',
   commandsApiBaseUrl = 'https://api.ring.com/commands/v1/',
+  deviceInfoApiBaseUrl = 'https://api.ring.com/device_info/v3/',
+  locationInfoApiBaseUrl = 'https://api.ring.com/location_info/v3/',
+  evmApiBaseUrl = 'https://api.ring.com/evm/v3/',
+  shareServiceApiBaseUrl = 'https://api.ring.com/share_service/v2/',
   appApiBaseUrl = 'https://prd-api-us.prd.rings.solutions/api/v1/',
   apiVersion = 11
 
@@ -62,6 +66,22 @@ export function clientApi(path: string) {
 
 export function deviceApi(path: string) {
   return deviceApiBaseUrl + path
+}
+
+export function deviceInfoApi(path: string) {
+  return deviceInfoApiBaseUrl + path
+}
+
+export function locationInfoApi(path: string) {
+  return locationInfoApiBaseUrl + path
+}
+
+export function evmApi(path: string) {
+  return evmApiBaseUrl + path
+}
+
+export function shareServiceApi(path: string) {
+  return shareServiceApiBaseUrl + path
 }
 
 export function commandsApi(path: string) {

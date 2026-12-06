@@ -4,11 +4,13 @@ import type {
   ChimeSoundKind,
   RingtoneOptions,
   ChimeHealth,
+  SharedDeviceAccess,
 } from './ring-types.ts'
 import { ChimeModel } from './ring-types.ts'
 import type { RingRestClient } from './rest-client.ts'
 import { clientApi, deviceApi } from './rest-client.ts'
 import { BehaviorSubject, Subject } from 'rxjs'
+import { getSharedDeviceHealth } from './shared-device-api.ts'
 
 const settingsWhichRequireReboot = [
   'ding_audio_id',
@@ -25,8 +27,15 @@ export class RingChime {
   onRequestUpdate = new Subject()
   private initialData
   private restClient
+  /** Set for devices shared through Ring's User Permissions */
+  private sharedAccess
 
-  constructor(initialData: ChimeData, restClient: RingRestClient) {
+  constructor(
+    initialData: ChimeData,
+    restClient: RingRestClient,
+    sharedAccess?: SharedDeviceAccess,
+  ) {
+    this.sharedAccess = sharedAccess
     this.initialData = initialData
     this.restClient = restClient
     this.id = initialData.id
@@ -142,7 +151,19 @@ export class RingChime {
     })
   }
 
-  async getHealth() {
+  /**
+   * True for devices shared with this account through Ring's User Permissions
+   * (Standard or Advanced roles) rather than owned by it
+   */
+  get isShared() {
+    return Boolean(this.sharedAccess)
+  }
+
+  async getHealth(): Promise<ChimeHealth> {
+    if (this.sharedAccess) {
+      return getSharedDeviceHealth(this.restClient, this.id)
+    }
+
     const response = await this.restClient.request<{
       device_health: ChimeHealth
     }>({

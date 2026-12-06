@@ -253,7 +253,12 @@ export class RingRestClient {
   }
   private get authPromise() {
     if (!this._authPromise) {
-      const authPromise = this.getAuth()
+      const authPromise = this.getAuth().catch((error: unknown) => {
+        if (this._authPromise === authPromise) {
+          this.clearPreviousAuth()
+        }
+        throw error
+      })
       this._authPromise = authPromise
 
       authPromise
@@ -381,11 +386,23 @@ export class RingRestClient {
       }
 
       if (grantData.refresh_token) {
-        // failed request with refresh token
-        this.refreshToken = undefined
-        this.authConfig = undefined
-        logError(requestError)
-        return this.getAuth()
+        const response = requestError.response,
+          invalidGrant =
+            (response?.status === 400 || response?.status === 401) &&
+            response.body?.error === 'invalid_grant'
+
+        logError(response || requestError)
+        if (invalidGrant) {
+          this.refreshToken = undefined
+          this.authConfig = undefined
+          return this.getAuth()
+        }
+
+        const status = response?.status ? ` (HTTP ${response.status})` : ''
+        throw new Error(
+          `Failed to refresh Ring access token${status}. The existing refresh token has been kept.`,
+          { cause: requestError },
+        )
       }
 
       const response = requestError.response || {},

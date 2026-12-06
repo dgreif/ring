@@ -2,6 +2,7 @@ import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
 import { InvalidAuthResponseError, RingRestClient } from '../rest-client.ts'
 import { clearTimeouts, getHardwareId, toBase64 } from '../util.ts'
+import * as util from '../util.ts'
 import { firstValueFrom } from 'rxjs'
 import {
   afterAll,
@@ -328,6 +329,118 @@ describe('getAuth', () => {
     )
   })
 
+  it('reports an empty refresh token without making a token request', async () => {
+    let requests = 0
+    server.use(
+      http.post('https://oauth.ring.com/oauth/token', () => {
+        requests++
+        return HttpResponse.json({})
+      }),
+    )
+    client = new RingRestClient({ refreshToken: '' })
+
+    await expect(client.getAuth()).rejects.toThrow(
+      'Refresh token is not valid.  Unable to authenticate with Ring servers.',
+    )
+    expect(requests).toBe(0)
+  })
+
+  it.each([
+    [503, 'server_error'],
+    [503, 'invalid_grant'],
+    [401, 'upstream_failure'],
+  ])(
+    'keeps the refresh token and recovers after HTTP %i with %s',
+    async (status, error) => {
+      let requests = 0
+      server.use(
+        http.post('https://oauth.ring.com/oauth/token', () => {
+          requests++
+          return HttpResponse.json({ error }, { status })
+        }),
+      )
+      const logError = vi.spyOn(util, 'logError').mockImplementation(() => {}),
+        originalToken = await wrapRefreshToken(refreshToken),
+        updates: unknown[] = []
+      client = new RingRestClient({ refreshToken: originalToken })
+      client.onRefreshTokenUpdated.subscribe((update) => updates.push(update))
+
+      try {
+        await expect(client.getCurrentAuth()).rejects.toMatchObject({
+          message: `Failed to refresh Ring access token (HTTP ${status}). The existing refresh token has been kept.`,
+          cause: {
+            response: { status, body: { error } },
+          },
+        })
+        expect(requests).toBe(1)
+        expect(logError).toHaveBeenCalledWith(
+          expect.objectContaining({
+            status,
+            body: { error },
+          }),
+        )
+        expect(client.refreshToken).toBe(originalToken)
+        expect(updates).toEqual([])
+
+        server.resetHandlers()
+        expect(await client.getCurrentAuth()).toMatchObject({
+          access_token: accessToken,
+          refresh_token: await wrapRefreshToken(secondRefreshToken),
+        })
+        expect(updates).toEqual([
+          {
+            oldRefreshToken: originalToken,
+            newRefreshToken: await wrapRefreshToken(secondRefreshToken),
+          },
+        ])
+      } finally {
+        logError.mockRestore()
+      }
+    },
+  )
+
+  it.each([400, 401])(
+    'clears a refresh token explicitly rejected as invalid_grant with HTTP %i',
+    async (status) => {
+      server.use(
+        http.post('https://oauth.ring.com/oauth/token', () =>
+          HttpResponse.json({ error: 'invalid_grant' }, { status }),
+        ),
+      )
+      client = new RingRestClient({ refreshToken: 'invalid-token' })
+
+      await expect(client.getCurrentAuth()).rejects.toThrow(
+        'Refresh token is not valid.  Unable to authenticate with Ring servers.',
+      )
+      expect(client.refreshToken).toBeUndefined()
+    },
+  )
+
+  it('falls back to email authentication after an invalid refresh grant', async () => {
+    client = new RingRestClient({ email, password })
+    await client.getAuth(twoFactorAuthCode)
+    server.use(
+      http.post('https://oauth.ring.com/oauth/token', async ({ request }) => {
+        const body = await request.clone().json()
+        if (
+          typeof body === 'object' &&
+          body !== null &&
+          'grant_type' in body &&
+          body.grant_type === 'refresh_token'
+        ) {
+          return HttpResponse.json({ error: 'invalid_grant' }, { status: 401 })
+        }
+      }),
+    )
+
+    await expect(client.getAuth()).rejects.toThrow(
+      'Your Ring account is configured to use 2-factor authentication',
+    )
+    expect(client.promptFor2fa).toEqual(
+      `Please enter the code sent to ${phone} via sms`,
+    )
+  })
+
   it('should emit an event when a new refresh token is created', async () => {
     client = new RingRestClient({
       refreshToken,
@@ -362,7 +475,7 @@ describe('getAuth', () => {
       client = new RingRestClient({ refreshToken: wrappedRefreshToken })
       client.onRefreshTokenUpdated.subscribe((update) => updates.push(update))
 
-      await expect(() => client.getAuth()).rejects.toThrow(
+      await expect(() => client.getCurrentAuth()).rejects.toThrow(
         InvalidAuthResponseError,
       )
       expect(client.refreshToken).toEqual(wrappedRefreshToken)
@@ -370,7 +483,7 @@ describe('getAuth', () => {
 
       // recovers with the same token once Ring responds normally
       server.resetHandlers()
-      expect(await client.getAuth()).toMatchObject({
+      expect(await client.getCurrentAuth()).toMatchObject({
         access_token: accessToken,
         refresh_token: await wrapRefreshToken(secondRefreshToken),
       })

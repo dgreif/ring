@@ -51,10 +51,20 @@ export interface RingApiOptions extends SessionOptions {
   }
 }
 
+// destroy() rejects the receiver's ready promise ("Client destroyed") if it hasn't
+// connected yet. Nothing else waits on that promise, so handle the rejection here
+// rather than leave it unhandled
+function destroyPushReceiver(pushReceiver: PushReceiver) {
+  pushReceiver.whenReady.catch(() => {})
+  pushReceiver.destroy()
+}
+
 export class RingApi extends Subscribed {
   public readonly restClient
   public readonly onRefreshTokenUpdated
   public readonly options
+  private pushReceiver?: PushReceiver
+  private disconnected = false
 
   constructor(options: RingApiOptions & RefreshTokenAuth) {
     super()
@@ -235,6 +245,11 @@ export class RingApi extends Subscribed {
     cameras: RingCamera[],
     intercoms: RingIntercom[],
   ) {
+    if (this.disconnected) {
+      // disconnect() was called while the locations were still loading
+      return
+    }
+
     const credentials =
         this.restClient._internalOnly_pushNotificationCredentials?.config &&
         this.restClient._internalOnly_pushNotificationCredentials,
@@ -308,11 +323,21 @@ export class RingApi extends Subscribed {
       })
     })
 
+    // Kept so that disconnect() can close it. Otherwise the receiver keeps its
+    // socket to the push server open, and keeps reconnecting, after disconnect()
+    this.pushReceiver = pushReceiver
+
     try {
       await pushReceiver.connect()
     } catch (e) {
       logError('Failed to connect push notification receiver')
       logError(e)
+    }
+
+    if (this.disconnected) {
+      // disconnect() ran while the receiver was registering, before it had a socket to close
+      destroyPushReceiver(pushReceiver)
+      return
     }
 
     const startTime = Date.now()
@@ -507,6 +532,11 @@ export class RingApi extends Subscribed {
   }
 
   disconnect() {
+    this.disconnected = true
+    if (this.pushReceiver) {
+      destroyPushReceiver(this.pushReceiver)
+      this.pushReceiver = undefined
+    }
     this.unsubscribe()
     if (!this.locationsPromise) {
       return

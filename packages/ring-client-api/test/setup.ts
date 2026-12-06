@@ -4,6 +4,7 @@ import { vi } from 'vitest'
 // processPushNotification directly instead
 vi.mock('@eneris/push-receiver', () => ({
   PushReceiver: class {
+    destroy() {}
     on() {
       return this
     }

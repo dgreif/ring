@@ -1,5 +1,11 @@
 # ring-client-api
 
+## 15.0.0-beta.1
+
+### Patch Changes
+
+- [#1926](https://github.com/dgreif/ring/pull/1926) [`356655a`](https://github.com/dgreif/ring/commit/356655a8377109d694e93ae64757231b9014fbc5) Thanks [@dgreif](https://github.com/dgreif)! - Keep the refresh token when Ring returns a transient or non-authentication error, and allow a later authentication attempt to recover.
+
 ## 15.0.0-beta.0
 
 ### Major Changes

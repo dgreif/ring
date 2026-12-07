@@ -8,7 +8,7 @@ import {
   InvalidAuthResponseError,
   RingRestClient,
 } from 'ring-client-api/rest-client'
-import { controlCenterDisplayName, getSystemId } from '../config.ts'
+import { loginIdentity } from '../config.ts'
 
 interface LoginRequest {
   email: string
@@ -35,12 +35,10 @@ class PluginUiServer extends HomebridgePluginUiServer {
 
   generateCode = async ({ email, password }: LoginRequest) => {
     console.log(`Logging in with email '${email}'`)
-    const storagePath = this.homebridgeStoragePath
     this.restClient = new RingRestClient({
       email,
       password,
-      controlCenterDisplayName,
-      systemId: storagePath ? getSystemId(storagePath) : undefined,
+      ...loginIdentity(this.homebridgeStoragePath),
     })
 
     try {
@@ -61,7 +59,15 @@ class PluginUiServer extends HomebridgePluginUiServer {
 
   generateToken = async ({ email, password, code }: TokenRequest) => {
     // use the existing restClient to avoid sending a token again
-    this.restClient = this.restClient || new RingRestClient({ email, password })
+    if (!this.restClient) {
+      // The server restarted between the two steps: rebuild the client with the
+      // same device identity the first step used
+      this.restClient = new RingRestClient({
+        email,
+        password,
+        ...loginIdentity(this.homebridgeStoragePath),
+      })
+    }
     console.log(`Getting token for ${email}`)
 
     try {

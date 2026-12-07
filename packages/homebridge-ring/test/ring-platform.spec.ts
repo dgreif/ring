@@ -152,6 +152,88 @@ describe('RingPlatform', () => {
     )
   })
 
+  it('retries when Ring answers with a server error and retryConnectMinutes is set', async () => {
+    vi.useFakeTimers()
+    try {
+      const serverError = Object.assign(new Error(''), {
+        response: { status: 503 },
+      })
+      getLocations
+        .mockRejectedValueOnce(serverError)
+        .mockRejectedValueOnce(
+          new Error('Failed to refresh Ring access token (HTTP 502)'),
+        )
+        .mockResolvedValue([] as any)
+      createPlatform({ retryConnectMinutes: 5 })
+      homebridge.emit('didFinishLaunching')
+
+      await vi.advanceTimersByTimeAsync(0)
+      expect(getLocations).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(60_000) // first wait: 1 minute
+      expect(getLocations).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(2 * 60_000) // second wait: 2 minutes
+      expect(getLocations).toHaveBeenCalledTimes(3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('starts a retry from the token the failed attempt already saved', async () => {
+    vi.useFakeTimers()
+    try {
+      getLocations
+        .mockImplementationOnce(function (this: any) {
+          this.restClient.onRefreshTokenUpdated.next({
+            newRefreshToken: 'rotated-token',
+          })
+          return Promise.reject(
+            Object.assign(new Error(''), { response: { status: 500 } }),
+          )
+        })
+        .mockResolvedValue([] as any)
+      createPlatform({ retryConnectMinutes: 5 })
+      homebridge.emit('didFinishLaunching')
+
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(getLocations).toHaveBeenCalledTimes(2)
+      expect(readFileSync(configPath, 'utf8')).toBe(
+        '{"refreshToken":"rotated-token"}',
+      )
+      const retryApi = getLocations.mock.contexts[1] as any
+      expect(retryApi.restClient.refreshToken).toBe('rotated-token')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not retry when retryConnectMinutes is not set', async () => {
+    vi.useFakeTimers()
+    try {
+      getLocations.mockRejectedValue(new Error('getaddrinfo ENOTFOUND x'))
+      createPlatform()
+      homebridge.emit('didFinishLaunching')
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      expect(getLocations).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('never retries when Ring rejects the token', async () => {
+    vi.useFakeTimers()
+    try {
+      getLocations.mockRejectedValue(
+        new Error('Refresh token is not valid. Unable to authenticate'),
+      )
+      createPlatform({ retryConnectMinutes: 5 })
+      homebridge.emit('didFinishLaunching')
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      expect(getLocations).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('connects on didFinishLaunching and registers routed accessories', async () => {
     locations = [
       fakeLocation([

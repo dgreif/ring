@@ -103,6 +103,13 @@
         "type": "boolean",
         "description": "Silences the messages written by the Ring library. The plugin's own startup and error messages in the Homebridge log are not affected. Off by default."
       },
+      "retryConnectMinutes": {
+        "title": "Retry Connecting to Ring",
+        "type": "integer",
+        "minimum": 0,
+        "placeholder": "Longest wait between retries, in minutes",
+        "description": "If Ring answers with a server error (a 5xx error) while Homebridge starts, try again by itself, waiting 1, 2, 4... minutes up to this many minutes between tries. Network drops are already retried by the plugin without this setting. Does not retry when Ring rejects your token. 0 or empty (the default) means do not retry."
+      },
       "cameraStatusPollingSeconds": {
         "title": "Camera/Chime Status Polling",
         "type": "integer",
@@ -215,6 +222,7 @@
         "beamDurationSeconds",
         "debug",
         "disableLogs",
+        "retryConnectMinutes",
         "cameraStatusPollingSeconds",
         "locationModePollingSeconds",
         {

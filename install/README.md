@@ -1,6 +1,6 @@
 # Test build: HomeKit Secure Video and always-on streaming
 
-A test build of this branch (HKSV, always-on streaming, motion detection from video and snapshots from the stream), version `15.0.0-beta.0-hksv.7`:
+A test build of this branch (HKSV, always-on streaming, motion detection from video and snapshots from the stream), version `15.0.0-beta.0-hksv.8`:
 
 - `homebridge-ring-hksv.tgz`: the plugin. Its `ring-client-api` dependency
   points at the file below by commit URL.

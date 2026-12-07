@@ -104,6 +104,8 @@ Only include an optional parameter if you actually need it. Default behavior wit
 | `disableLogs` | false | Turns off all logging |
 | `enableHomeKitSecureVideo` | false | Experimental. Adds HomeKit Secure Video recording to Ring cameras. See [HomeKit Secure Video](#homekit-secure-video-experimental). |
 | `alwaysOnStreaming` | false | Experimental. Keeps a live stream open to wired cameras, for instant live view and HKSV prebuffering. See [Always-On Streaming](#always-on-streaming-experimental). |
+| `videoMotionDetection` | false | Experimental. Detects motion in wired cameras' own video, in addition to Ring's motion alerts. See [Motion Detection from Video](#motion-detection-from-video-experimental). |
+| `videoMotionSensitivity` | `medium` | `low`, `medium` or `high`. How much movement `videoMotionDetection` needs before it reports motion. |
 
 ### Cameras
 
@@ -151,6 +153,16 @@ Things to know before you turn it on:
 - It never applies to battery cameras.
 - Each camera uploads its stream to Ring continuously, about 1 to 2 Mbps per camera.
 - Ring may show these streams as live views, and may limit or end long sessions. Watch the Homebridge log for repeated reconnects.
+
+### Motion Detection from Video (Experimental)
+
+HomeKit Secure Video records when the camera's motion sensor reports motion, and the plugin normally learns about motion from Ring's push alerts. If those alerts arrive late or not at all, set `videoMotionDetection` to `true`. The plugin then keeps a live stream open to each wired camera (as with `alwaysOnStreaming`), decodes three small grayscale frames per second and reports motion when enough of the picture changes between frames. Ring's alerts still count too.
+
+- Motion appears in the log as `<camera> Detected Motion in video (2.1% of the image changed)`. Use those numbers to pick `videoMotionSensitivity`: `low`, `medium` (default) or `high`.
+- Brightness changes, such as a light turning on or the camera switching to night vision, are ignored. Trees, rain and passing headlights can still trigger it.
+- Ring's motion zones, schedules and smart alerts don't apply.
+- The camera's full video is decoded on the Homebridge server, which uses CPU for each camera. Check the server's load after turning it on.
+- It never applies to battery cameras.
 
 ### Supported Devices via Ring Alarm and Ring Smart Lighting Hubs
 

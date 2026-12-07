@@ -25,6 +25,8 @@ export interface RingPlatformConfig extends RingApiOptions {
   disableLogs?: boolean
   enableHomeKitSecureVideo?: boolean
   alwaysOnStreaming?: boolean
+  videoMotionDetection?: boolean
+  videoMotionSensitivity?: 'low' | 'medium' | 'high'
 }
 
 export function updateHomebridgeConfig(

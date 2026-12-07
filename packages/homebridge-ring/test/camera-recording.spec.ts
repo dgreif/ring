@@ -3,150 +3,17 @@
  * local ffmpeg, standing in for a Ring camera's WebRTC call. Proves that
  * Ring-shaped RTP becomes a valid fragmented mp4 recording for HomeKit.
  */
-import { spawn, spawnSync } from 'node:child_process'
-import type { ChildProcess } from 'node:child_process'
-import { createSocket } from 'node:dgram'
-import type { Socket } from 'node:dgram'
+import { spawnSync } from 'node:child_process'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
-import { ReplaySubject, Subject } from 'rxjs'
-import { RtpPacket } from 'werift'
 import { setFfmpegPath } from 'ring-client-api/ffmpeg'
-import { StreamingSession } from 'ring-client-api/streaming/streaming-session'
 import type { RecordingPacket } from 'homebridge'
 import { hap } from './harness.ts'
 import { RingRecordingDelegate } from '../camera-recording.ts'
 import { PersistentLiveStream } from '../live-stream.ts'
-
-const hasFfmpeg =
-    spawnSync('ffmpeg', ['-hide_banner', '-encoders']).stdout?.includes(
-      'libx264',
-    ) ?? false,
-  ringAnswerSdp = [
-    'v=0',
-    'o=- 0 0 IN IP4 127.0.0.1',
-    's=-',
-    't=0 0',
-    'm=audio 9 UDP/TLS/RTP/SAVPF 111',
-    'c=IN IP4 127.0.0.1',
-    'a=rtpmap:111 opus/48000/2',
-    'm=video 9 UDP/TLS/RTP/SAVPF 96',
-    'c=IN IP4 127.0.0.1',
-    'a=rtpmap:96 H264/90000',
-    'a=fmtp:96 packetization-mode=1;profile-level-id=42e01f',
-    '',
-  ].join('\r\n')
-
-/** A stand-in for WebrtcConnection that replays RTP from a local ffmpeg */
-class FakeRingCall {
-  readonly onAudioRtp = new Subject<RtpPacket>()
-  readonly onVideoRtp = new Subject<RtpPacket>()
-  readonly onCallAnswered = new ReplaySubject<string>(1)
-  readonly onCallEnded = new ReplaySubject<void>(1)
-  readonly onError = new ReplaySubject<void>(1)
-  private sockets: Socket[] = []
-  private source?: ChildProcess
-
-  async start() {
-    const [audioPort, videoPort] = await Promise.all([
-      this.listen((rtp) => this.onAudioRtp.next(rtp)),
-      this.listen((rtp) => this.onVideoRtp.next(rtp)),
-    ])
-
-    this.source = spawn('ffmpeg', [
-      '-hide_banner',
-      '-loglevel',
-      'error',
-      '-re',
-      '-f',
-      'lavfi',
-      '-i',
-      'testsrc=size=640x360:rate=15',
-      '-f',
-      'lavfi',
-      '-i',
-      'sine=frequency=440:sample_rate=48000',
-      '-map',
-      '0:v',
-      '-c:v',
-      'libx264',
-      '-profile:v',
-      'baseline',
-      '-pix_fmt',
-      'yuv420p',
-      '-preset',
-      'ultrafast',
-      // a key frame every second, like a camera that answers PLI quickly
-      '-g',
-      '15',
-      // send SPS/PPS in band, as Ring does
-      '-bsf:v',
-      'dump_extra',
-      '-payload_type',
-      '96',
-      '-f',
-      'rtp',
-      `rtp://127.0.0.1:${videoPort}`,
-      '-map',
-      '1:a',
-      '-c:a',
-      'libopus',
-      '-ac',
-      '2',
-      '-payload_type',
-      '111',
-      '-f',
-      'rtp',
-      `rtp://127.0.0.1:${audioPort}`,
-    ])
-    this.onCallAnswered.next(ringAnswerSdp)
-  }
-
-  private listen(onRtp: (rtp: RtpPacket) => void) {
-    return new Promise<number>((resolve) => {
-      const socket = createSocket('udp4')
-      socket.on('message', (message) => onRtp(RtpPacket.deSerialize(message)))
-      socket.bind(0, '127.0.0.1', () => resolve(socket.address().port))
-      this.sockets.push(socket)
-    })
-  }
-
-  requestKeyFrame() {
-    // the source sends a key frame every second
-  }
-
-  activateCameraSpeaker() {
-    // no speaker
-  }
-
-  sendAudioPacket() {
-    // no return audio
-  }
-
-  stop() {
-    this.source?.kill()
-    this.sockets.forEach((socket) => socket.close())
-    this.sockets = []
-    this.onCallEnded.next()
-  }
-}
-
-function fakeCamera() {
-  const calls: FakeRingCall[] = [],
-    camera: any = {
-      name: 'Test Cam',
-      calls,
-      async startLiveCall() {
-        const call = new FakeRingCall()
-        calls.push(call)
-        await call.start()
-        return new StreamingSession(camera, call as any)
-      },
-    }
-  return camera
-}
+import { fakeCamera, hasFfmpeg } from './fake-ring-call.ts'
 
 const configuration: any = {
   prebufferLength: 4000,

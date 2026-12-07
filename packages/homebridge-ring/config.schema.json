@@ -92,6 +92,24 @@
         "type": "boolean",
         "description": "Keeps a live stream open to each wired camera, so live view starts immediately and HomeKit Secure Video recordings include the seconds before each event. Uses about 1-2 Mbps of upload per camera continuously. Never applied to battery cameras."
       },
+      "videoMotionDetection": {
+        "title": "Motion Detection from Video for Wired Cameras (Experimental)",
+        "type": "boolean",
+        "description": "Detects motion in each wired camera's own video instead of relying only on Ring's motion alerts, which can be slow or missing. Keeps a live stream open to the camera (like Always-On Streaming) and decodes a few small frames per second, which uses some CPU on the Homebridge server. Never applied to battery cameras."
+      },
+      "videoMotionSensitivity": {
+        "title": "Video Motion Sensitivity",
+        "type": "string",
+        "default": "medium",
+        "oneOf": [
+          { "title": "Low (large or nearby movement only)", "enum": ["low"] },
+          { "title": "Medium", "enum": ["medium"] },
+          { "title": "High (small or distant movement)", "enum": ["high"] }
+        ],
+        "condition": {
+          "functionBody": "return model.videoMotionDetection === true;"
+        }
+      },
       "beamDurationSeconds": {
         "title": "Ring Smart Lighting Timer",
         "type": "integer",
@@ -175,6 +193,8 @@
         "avoidSnapshotBatteryDrain",
         "enableHomeKitSecureVideo",
         "alwaysOnStreaming",
+        "videoMotionDetection",
+        "videoMotionSensitivity",
         "beamDurationSeconds",
         "debug",
         "disableLogs",

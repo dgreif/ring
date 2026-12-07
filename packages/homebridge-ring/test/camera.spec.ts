@@ -69,6 +69,47 @@ describe('Camera', () => {
     await vi.waitFor(() => expect(motion.value).toBe(true))
   })
 
+  it('reports motion from the video as well as from Ring', async () => {
+    const device = {
+        ...mockRingCamera(),
+        operatingOnBattery: false,
+        // the call never connects in this test
+        startLiveCall: vi.fn(() => new Promise(() => undefined)),
+      },
+      { platformAccessory, accessory } = initAccessory(
+        Camera,
+        device,
+        'Garage Cam',
+        'camera-video-motion',
+        { ...emptyConfig, videoMotionDetection: true },
+      ),
+      motion = getCharacteristic(
+        platformAccessory,
+        hap.Service.MotionSensor,
+        hap.Characteristic.MotionDetected,
+      ),
+      videoMotion = (accessory as any).videoMotionDetector.motion
+    ;(accessory as any).cameraSource.loadSnapshot = vi.fn(() =>
+      Promise.resolve(),
+    )
+
+    // the detector keeps a stream open
+    expect(device.startLiveCall).toHaveBeenCalledTimes(1)
+    expect(motion.value).toBe(false)
+
+    videoMotion.next(true)
+    expect(motion.value).toBe(true)
+
+    // still motion while Ring reports it, after the video stops
+    device.onMotionDetected.next(true)
+    videoMotion.next(false)
+    await vi.waitFor(() => expect(motion.value).toBe(true))
+
+    device.onMotionDetected.next(false)
+    await vi.waitFor(() => expect(motion.value).toBe(false))
+    ;(accessory as any).videoMotionDetector.stop()
+  })
+
   it('holds the light target for 30s so stale polls do not flip it back', async () => {
     vi.useFakeTimers()
     try {

@@ -2,18 +2,30 @@ import { hap } from './hap.ts'
 import type { RingPlatformConfig } from './config.ts'
 import type { RingCamera } from 'ring-client-api'
 import { BaseDataAccessory } from './base-data-accessory.ts'
-import { filter, map, switchMap, throttleTime } from 'rxjs/operators'
+import {
+  distinctUntilChanged,
+  filter,
+  map,
+  startWith,
+  switchMap,
+  throttleTime,
+} from 'rxjs/operators'
 import { CameraSource } from './camera-source.ts'
 import type { PlatformAccessory } from 'homebridge'
 import { TargetValueTimer } from './target-value-timer.ts'
 import { delay, logError, logInfo } from 'ring-client-api/util'
-import { firstValueFrom } from 'rxjs'
+import { combineLatest, firstValueFrom } from 'rxjs'
 import { PersistentLiveStream } from './live-stream.ts'
 import { RingRecordingDelegate } from './camera-recording.ts'
+import {
+  getMotionSensitivity,
+  LocalMotionDetector,
+} from './motion-detection.ts'
 
 export class Camera extends BaseDataAccessory<RingCamera> {
   private inHomeDoorbellStatus: boolean | undefined
   private cameraSource
+  private videoMotionDetector?: LocalMotionDetector
 
   public readonly device
   public readonly accessory
@@ -42,15 +54,23 @@ export class Camera extends BaseDataAccessory<RingCamera> {
       isWired = !device.operatingOnBattery,
       enableHksv = Boolean(config.enableHomeKitSecureVideo)
 
-    if (config.alwaysOnStreaming && !isWired) {
+    if ((config.alwaysOnStreaming || config.videoMotionDetection) && !isWired) {
       logInfo(
-        `Always-on streaming skipped for ${device.name} because it runs on battery`,
+        `Always-on streaming and motion detection from video skipped for ${device.name} because it runs on battery`,
       )
     }
 
     const persistentStream =
-        config.alwaysOnStreaming && isWired
+        (config.alwaysOnStreaming || config.videoMotionDetection) && isWired
           ? new PersistentLiveStream(device)
+          : undefined,
+      videoMotionDetector =
+        config.videoMotionDetection && persistentStream
+          ? new LocalMotionDetector(
+              persistentStream,
+              device.name,
+              getMotionSensitivity(config.videoMotionSensitivity),
+            )
           : undefined,
       recordingDelegate = enableHksv
         ? new RingRecordingDelegate(device, persistentStream)
@@ -81,7 +101,11 @@ export class Camera extends BaseDataAccessory<RingCamera> {
     }
 
     // keep the call open so live view starts without waiting for Ring
-    persistentStream?.acquire('live-view')
+    if (config.alwaysOnStreaming) {
+      persistentStream?.acquire('live-view')
+    }
+    this.videoMotionDetector = videoMotionDetector
+    videoMotionDetector?.start()
 
     this.registerCharacteristic({
       characteristicType: Characteristic.Mute,
@@ -95,19 +119,30 @@ export class Camera extends BaseDataAccessory<RingCamera> {
       getValue: () => false,
     })
 
-    if (!config.hideCameraMotionSensor || enableHksv) {
+    if (!config.hideCameraMotionSensor || enableHksv || videoMotionDetector) {
+      const ringMotion = device.onMotionDetected.pipe(
+        switchMap((motion) => {
+          if (!motion) {
+            return Promise.resolve(false)
+          }
+
+          return this.loadSnapshotForEvent('Detected Motion', true)
+        }),
+      )
+
       this.registerObservableCharacteristic({
         characteristicType: Characteristic.MotionDetected,
         serviceType: Service.MotionSensor,
-        onValue: device.onMotionDetected.pipe(
-          switchMap((motion) => {
-            if (!motion) {
-              return Promise.resolve(false)
-            }
-
-            return this.loadSnapshotForEvent('Detected Motion', true)
-          }),
-        ),
+        onValue: videoMotionDetector
+          ? // motion from either Ring's alerts or the video
+            combineLatest([
+              ringMotion.pipe(startWith(false)),
+              videoMotionDetector.onMotion,
+            ]).pipe(
+              map(([fromRing, fromVideo]) => fromRing || fromVideo),
+              distinctUntilChanged(),
+            )
+          : ringMotion,
       })
     }
 

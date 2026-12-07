@@ -152,52 +152,6 @@ describe('RingPlatform', () => {
     )
   })
 
-  it('retries when Ring is unreachable and retryConnectMinutes is set', async () => {
-    vi.useFakeTimers()
-    try {
-      getLocations
-        .mockRejectedValueOnce(new Error('getaddrinfo ENOTFOUND api.ring.com'))
-        .mockResolvedValue([] as any)
-      createPlatform({ retryConnectMinutes: 5 })
-      homebridge.emit('didFinishLaunching')
-
-      await vi.advanceTimersByTimeAsync(0)
-      expect(getLocations).toHaveBeenCalledTimes(1)
-      await vi.advanceTimersByTimeAsync(60_000)
-      expect(getLocations).toHaveBeenCalledTimes(2)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('does not retry when retryConnectMinutes is not set', async () => {
-    vi.useFakeTimers()
-    try {
-      getLocations.mockRejectedValue(new Error('getaddrinfo ENOTFOUND x'))
-      createPlatform()
-      homebridge.emit('didFinishLaunching')
-      await vi.advanceTimersByTimeAsync(10 * 60_000)
-      expect(getLocations).toHaveBeenCalledTimes(1)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('never retries when Ring rejects the token', async () => {
-    vi.useFakeTimers()
-    try {
-      getLocations.mockRejectedValue(
-        new Error('Refresh token is not valid. Unable to authenticate'),
-      )
-      createPlatform({ retryConnectMinutes: 5 })
-      homebridge.emit('didFinishLaunching')
-      await vi.advanceTimersByTimeAsync(10 * 60_000)
-      expect(getLocations).toHaveBeenCalledTimes(1)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
   it('connects on didFinishLaunching and registers routed accessories', async () => {
     locations = [
       fakeLocation([

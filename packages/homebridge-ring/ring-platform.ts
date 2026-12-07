@@ -148,7 +148,10 @@ function isRingUnreachableError(e: any) {
   return (
     /ENOTFOUND|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|Response code 5\d\d/.test(
       `${String(e?.message ?? e)} ${e?.code ?? ''} ${e?.cause?.code ?? ''}`,
-    ) || /^5\d\d$/.test(String(e?.response?.statusCode ?? e?.status ?? ''))
+    ) ||
+    /^5\d\d$/.test(
+      String(e?.response?.statusCode ?? e?.response?.status ?? e?.status ?? ''),
+    )
   )
 }
 
@@ -189,14 +192,10 @@ export class RingPlatform implements DynamicPlatformPlugin {
     config.cameraStatusPollingSeconds = config.cameraStatusPollingSeconds ?? 20
     config.locationModePollingSeconds = config.locationModePollingSeconds ?? 20
 
-    this.api.on('shutdown', () => {
-      this.shuttingDown = true
-    })
-
     this.api.on('didFinishLaunching', () => {
       this.log.debug('didFinishLaunching')
       if (config.refreshToken) {
-        this.connectWithRetry().catch((e) => this.log.error(e))
+        this.connectToApi().catch((e) => this.handleConnectError(e))
       } else {
         this.log.warn(
           'Plugin is not configured. Visit https://github.com/dgreif/ring/tree/main/packages/homebridge-ring#homebridge-configuration for more information.',
@@ -215,8 +214,6 @@ export class RingPlatform implements DynamicPlatformPlugin {
     this.homebridgeAccessories[accessory.UUID] = accessory
   }
 
-  private shuttingDown = false
-
   private handleConnectError(e: any) {
     const message = String(e?.message ?? e)
     if (/refresh token is not valid|corrupted/i.test(message)) {
@@ -227,40 +224,12 @@ export class RingPlatform implements DynamicPlatformPlugin {
     }
     if (isRingUnreachableError(e)) {
       this.log.error(
-        this.config.retryConnectMinutes
-          ? 'Ring could not be reached. Will keep trying.'
-          : 'Ring could not be reached; devices will show No Response until Homebridge restarts.',
+        'Ring could not be reached; devices will show No Response until Homebridge restarts.',
       )
       return
     }
     this.log.error('Error connecting to API')
     this.log.error(e)
-  }
-
-  /**
-   * Connects to Ring. When `retryConnectMinutes` is set (default off) and Ring
-   * cannot be reached on the very first request (before any accessory exists),
-   * tries again with a growing wait, capped at that many minutes.
-   */
-  private async connectWithRetry() {
-    const maxWaitMinutes = Math.max(0, this.config.retryConnectMinutes ?? 0)
-    let waitMinutes = 1
-
-    for (;;) {
-      try {
-        await this.connectToApi()
-        return
-      } catch (e: any) {
-        this.handleConnectError(e)
-        if (!maxWaitMinutes || !e?.safeToRetry || this.shuttingDown) {
-          return
-        }
-        const wait = Math.min(waitMinutes, maxWaitMinutes)
-        this.log.info(`Retrying the Ring connection in ${wait} minute(s)`)
-        await new Promise((resolve) => setTimeout(resolve, wait * 60_000))
-        waitMinutes *= 2
-      }
-    }
   }
 
   private persistRefreshTokens(ringApi: RingApi) {
@@ -304,23 +273,8 @@ export class RingPlatform implements DynamicPlatformPlugin {
     // device discovery could lose tokens rotated earlier, or when discovery fails.
     this.persistRefreshTokens(ringApi)
 
-    let locations: Awaited<ReturnType<RingApi['getLocations']>>
-    try {
-      locations = await ringApi.getLocations()
-    } catch (e: any) {
-      // Nothing has been built yet, so a later retry is safe
-      if (isRingUnreachableError(e)) {
-        e.safeToRetry = true
-        try {
-          ringApi.disconnect()
-        } catch {
-          // already disconnected
-        }
-      }
-      throw e
-    }
-
-    const cachedAccessoryIds = Object.keys(this.homebridgeAccessories),
+    const locations = await ringApi.getLocations(),
+      cachedAccessoryIds = Object.keys(this.homebridgeAccessories),
       platformAccessories: PlatformAccessory[] = [],
       externalAccessories: PlatformAccessory[] = [],
       activeAccessoryIds: string[] = []

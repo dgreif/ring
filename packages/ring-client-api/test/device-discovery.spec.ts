@@ -1,4 +1,5 @@
-import { describe, expect, it, beforeEach, afterEach } from 'vitest'
+import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
+import { PushReceiver } from '@eneris/push-receiver'
 import { RingApi } from '../api.ts'
 import { RingCamera } from '../ring-camera.ts'
 import { RingChime } from '../ring-chime.ts'
@@ -122,5 +123,63 @@ describe('RingApi device discovery from location endpoints', () => {
     const locations = await filtered.getLocations()
     expect(locations).toHaveLength(0)
     filtered.disconnect()
+  })
+
+  it('retries location discovery after a failed request', async () => {
+    restClient.request.mockRejectedValueOnce(new Error('temporary failure'))
+
+    await expect(api.getLocations()).rejects.toThrow('temporary failure')
+    restClient.request.mockImplementation(({ url }: { url: string }) => {
+      if (url === deviceApi('locations')) {
+        return Promise.resolve(locationsResponse)
+      }
+      if (url === clientApi('ring_devices')) {
+        return Promise.resolve(buildRingDevicesResponse())
+      }
+      return Promise.resolve({})
+    })
+
+    await expect(api.getLocations()).resolves.toHaveLength(1)
+  })
+
+  it('clears timeouts when disconnected after location lookup failure', async () => {
+    restClient.request.mockRejectedValue(new Error('temporary failure'))
+
+    await expect(api.getLocations()).rejects.toThrow('temporary failure')
+    api.disconnect()
+
+    expect(restClient.clearTimeouts).toHaveBeenCalled()
+  })
+
+  it('destroys its push receiver when disconnected', async () => {
+    const destroy = vi.spyOn(
+      PushReceiver.prototype as PushReceiver & { destroy: () => void },
+      'destroy',
+    )
+    await api.getLocations()
+
+    api.disconnect()
+
+    expect(destroy).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not start a push receiver if disconnected during location lookup', async () => {
+    let resolveLocations!: (response: typeof locationsResponse) => void
+    restClient.request.mockImplementation(({ url }: { url: string }) => {
+      if (url === deviceApi('locations')) {
+        return new Promise((resolve) => {
+          resolveLocations = resolve
+        })
+      }
+      return Promise.resolve({})
+    })
+    const connect = vi.spyOn(PushReceiver.prototype, 'connect'),
+      locationsPromise = api.getLocations()
+
+    api.disconnect()
+    resolveLocations(locationsResponse)
+
+    await expect(locationsPromise).resolves.toEqual([])
+    expect(connect).not.toHaveBeenCalled()
   })
 })

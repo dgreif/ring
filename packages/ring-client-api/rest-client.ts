@@ -521,9 +521,10 @@ export class RingRestClient {
   }
 
   private refreshSession() {
-    this.sessionPromise = this.getSession()
+    const sessionPromise = this.getSession()
+    this.sessionPromise = sessionPromise
 
-    this.sessionPromise
+    sessionPromise
       .finally(() => {
         // Refresh the session every 12 hours
         // This is needed to keep the session alive for users outside the US, due to Data Residency laws
@@ -536,7 +537,12 @@ export class RingRestClient {
         ) // 12 hours
         this.timeouts.push(timeout)
       })
-      .catch((e) => logError(e))
+      .catch((e) => {
+        if (this.sessionPromise === sessionPromise) {
+          this.sessionPromise = undefined
+        }
+        logError(e)
+      })
   }
 
   async request<T = void>(

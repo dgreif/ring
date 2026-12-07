@@ -50,11 +50,29 @@ function fakeLocation(devices: RingDevice[], { supportsModes = false } = {}) {
     cameras: [],
     chimes: [],
     intercoms: [],
-    getDevices: () => Promise.resolve(devices),
+    getDevices: vi.fn(() => Promise.resolve(devices)),
     supportsLocationModeSwitching: vi.fn(() => Promise.resolve(supportsModes)),
     onLocationMode: new BehaviorSubject('disarmed'),
     getLocationMode: vi.fn(() => Promise.resolve({ mode: 'disarmed' })),
   }
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void, reject!: (error: Error) => void
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise
+    reject = rejectPromise
+  })
+
+  return { promise, resolve, reject }
+}
+
+function transientHttpError() {
+  return new Error('Ring request failed', {
+    cause: Object.assign(new Error('Service unavailable'), {
+      response: { status: 503 },
+    }),
+  })
 }
 
 describe('RingPlatform', () => {
@@ -92,6 +110,7 @@ describe('RingPlatform', () => {
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     getLocations.mock.contexts.forEach((api) => (api as RingApi).disconnect())
     vi.restoreAllMocks()
     rmSync(storagePath, { recursive: true, force: true })
@@ -153,6 +172,148 @@ describe('RingPlatform', () => {
     expect(frontDoor.getService(hap.Service.ContactSensor)).toBeDefined()
     expect(lamp.getService(hap.Service.Outlet)).toBeDefined()
     expect(homebridge.unregisterPlatformAccessories).not.toHaveBeenCalled()
+  })
+
+  it('retries the startup connection after a failure', async () => {
+    vi.useFakeTimers()
+    const platform = createPlatform(),
+      connectToApi = vi
+        .spyOn(platform, 'connectToApi')
+        .mockRejectedValueOnce(transientHttpError())
+        .mockResolvedValueOnce()
+
+    homebridge.emit('didFinishLaunching')
+    await vi.waitFor(() =>
+      expect(log.error).toHaveBeenCalledWith('Error connecting to API'),
+    )
+    expect(connectToApi).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(connectToApi).toHaveBeenCalledTimes(2)
+    vi.useRealTimers()
+  })
+
+  it('caps transient startup retries at five minutes', async () => {
+    vi.useFakeTimers()
+    const platform = createPlatform(),
+      connectToApi = vi
+        .spyOn(platform, 'connectToApi')
+        .mockRejectedValue(transientHttpError()),
+      retryDelays = [5000, 10000, 20000, 40000, 80000, 160000, 300000]
+
+    homebridge.emit('didFinishLaunching')
+    await vi.waitFor(() => expect(log.info).toHaveBeenCalledTimes(1))
+
+    for (const [index, delay] of retryDelays.entries()) {
+      await vi.advanceTimersByTimeAsync(delay)
+      expect(connectToApi).toHaveBeenCalledTimes(index + 2)
+    }
+
+    expect(log.info).toHaveBeenLastCalledWith(
+      'Retrying connection to Ring in 300 seconds',
+    )
+    homebridge.emit('shutdown')
+  })
+
+  it('does not retry permanent startup errors', async () => {
+    vi.useFakeTimers()
+    const platform = createPlatform(),
+      connectToApi = vi
+        .spyOn(platform, 'connectToApi')
+        .mockRejectedValue(new Error('invalid configuration'))
+
+    homebridge.emit('didFinishLaunching')
+    await vi.waitFor(() =>
+      expect(log.error).toHaveBeenCalledWith('Error connecting to API'),
+    )
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000)
+
+    expect(connectToApi).toHaveBeenCalledTimes(1)
+    expect(log.error).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'invalid configuration' }),
+    )
+  })
+
+  it('cancels a pending retry and ignores another launch after shutdown', async () => {
+    vi.useFakeTimers()
+    const platform = createPlatform(),
+      connectToApi = vi
+        .spyOn(platform, 'connectToApi')
+        .mockRejectedValue(transientHttpError())
+
+    homebridge.emit('didFinishLaunching')
+    await vi.waitFor(() => expect(log.info).toHaveBeenCalledTimes(1))
+    homebridge.emit('shutdown')
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000)
+    homebridge.emit('didFinishLaunching')
+
+    expect(connectToApi).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not configure accessories when discovery finishes after shutdown', async () => {
+    const locationsResult = deferred<ReturnType<typeof fakeLocation>[]>(),
+      location = fakeLocation([contact()]),
+      disconnect = vi.spyOn(RingApi.prototype, 'disconnect')
+    createPlatform()
+    getLocations.mockReturnValue(locationsResult.promise as any)
+
+    homebridge.emit('didFinishLaunching')
+    expect(getLocations).toHaveBeenCalledTimes(1)
+
+    homebridge.emit('shutdown')
+    expect(disconnect).toHaveBeenCalledTimes(1)
+    locationsResult.resolve([location])
+    await new Promise((resolve) => setImmediate(resolve))
+
+    expect(location.getDevices).not.toHaveBeenCalled()
+    expect(homebridge.registerPlatformAccessories).not.toHaveBeenCalled()
+    homebridge.emit('didFinishLaunching')
+    expect(getLocations).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not retry after an in-flight request fails during shutdown', async () => {
+    vi.useFakeTimers()
+    const locationsResult = deferred<ReturnType<typeof fakeLocation>[]>()
+    createPlatform()
+    getLocations.mockReturnValue(locationsResult.promise as any)
+
+    homebridge.emit('didFinishLaunching')
+    homebridge.emit('shutdown')
+    locationsResult.reject(transientHttpError())
+    await vi.waitFor(() =>
+      expect(log.error).toHaveBeenCalledWith('Error connecting to API'),
+    )
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000)
+
+    expect(getLocations).toHaveBeenCalledTimes(1)
+    expect(log.info).not.toHaveBeenCalledWith(
+      expect.stringContaining('Retrying connection'),
+    )
+  })
+
+  it('retries partial accessory setup without losing or duplicating accessories', async () => {
+    vi.useFakeTimers()
+    const locationOne = fakeLocation([contact()]),
+      locationTwo = fakeLocation([outlet()]),
+      devicesResult = deferred<RingDevice[]>(),
+      disconnect = vi.spyOn(RingApi.prototype, 'disconnect')
+    createPlatform()
+    locationTwo.getDevices
+      .mockImplementationOnce(() => devicesResult.promise)
+      .mockResolvedValueOnce([outlet()])
+    locations = [locationOne, locationTwo]
+
+    homebridge.emit('didFinishLaunching')
+    await vi.advanceTimersByTimeAsync(0)
+    devicesResult.reject(transientHttpError())
+    await vi.waitFor(() => expect(log.info).toHaveBeenCalledTimes(1))
+    expect(disconnect).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(5000)
+
+    expect(homebridge.registerPlatformAccessories).toHaveBeenCalledTimes(1)
+    expect(registeredNames()).toEqual(['Front Door', 'Lamp'])
+    homebridge.emit('shutdown')
   })
 
   it('adds Panic Buttons and location mode accessories only when enabled', async () => {

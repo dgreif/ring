@@ -121,4 +121,31 @@ describe('Camera', () => {
     expect(await light.handleGetRequest()).toBe(true)
     expect(device.requestUpdate).toHaveBeenCalledTimes(1)
   })
+
+  it('cameraOverrides hide the siren on one camera and leave another', () => {
+    const config = {
+        hideCameraLight: true,
+        cameraOverrides: [
+          {
+            deviceId: hap.uuid.generate('camera-a'),
+            hideSirenSwitch: true,
+            hideLight: false,
+          },
+        ],
+      } as any,
+      a = initAccessory(Camera, mockRingCamera(), 'Cam A', 'camera-a', config),
+      b = initAccessory(Camera, mockRingCamera(), 'Cam B', 'camera-b', config)
+
+    expect(
+      a.platformAccessory.getServiceById(hap.Service.Switch, 'Siren'),
+    ).toBeUndefined()
+    expect(
+      b.platformAccessory.getServiceById(hap.Service.Switch, 'Siren'),
+    ).toBeDefined()
+    // per-camera value beats the global flag in both directions
+    expect(a.platformAccessory.getService(hap.Service.Lightbulb)).toBeDefined()
+    expect(
+      b.platformAccessory.getService(hap.Service.Lightbulb),
+    ).toBeUndefined()
+  })
 })

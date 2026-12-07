@@ -51,10 +51,19 @@ export interface RingApiOptions extends SessionOptions {
   }
 }
 
+function destroyPushReceiver(pushReceiver: PushReceiver) {
+  // destroy() is provided at runtime but omitted from the package's declarations.
+  pushReceiver.whenReady.catch(() => {})
+  const receiver = pushReceiver as PushReceiver & { destroy: () => void }
+  receiver.destroy()
+}
+
 export class RingApi extends Subscribed {
   public readonly restClient
   public readonly onRefreshTokenUpdated
   public readonly options
+  private pushReceiver?: PushReceiver
+  private disconnected = false
 
   constructor(options: RingApiOptions & RefreshTokenAuth) {
     super()
@@ -235,6 +244,10 @@ export class RingApi extends Subscribed {
     cameras: RingCamera[],
     intercoms: RingIntercom[],
   ) {
+    if (this.disconnected) {
+      return
+    }
+
     const credentials =
         this.restClient._internalOnly_pushNotificationCredentials?.config &&
         this.restClient._internalOnly_pushNotificationCredentials,
@@ -308,11 +321,18 @@ export class RingApi extends Subscribed {
       })
     })
 
+    this.pushReceiver = pushReceiver
+
     try {
       await pushReceiver.connect()
     } catch (e) {
       logError('Failed to connect push notification receiver')
       logError(e)
+    }
+
+    if (this.disconnected) {
+      destroyPushReceiver(pushReceiver)
+      return
     }
 
     const startTime = Date.now()
@@ -415,8 +435,17 @@ export class RingApi extends Subscribed {
   }
 
   async fetchAndBuildLocations() {
-    const rawLocations = await this.fetchRawLocations(),
-      {
+    const rawLocations = await this.fetchRawLocations()
+    if (this.disconnected) {
+      return []
+    }
+
+    const deviceData = await this.fetchRingDevices()
+    if (this.disconnected) {
+      return []
+    }
+
+    const {
         authorizedDoorbots,
         chimes,
         doorbots,
@@ -424,7 +453,7 @@ export class RingApi extends Subscribed {
         baseStations,
         beamBridges,
         intercoms,
-      } = await this.fetchRingDevices(),
+      } = deviceData,
       locationIdsWithHubs = [...baseStations, ...beamBridges].map(
         (x) => x.location_id,
       ),
@@ -513,6 +542,11 @@ export class RingApi extends Subscribed {
   }
 
   disconnect() {
+    this.disconnected = true
+    if (this.pushReceiver) {
+      destroyPushReceiver(this.pushReceiver)
+      this.pushReceiver = undefined
+    }
     this.unsubscribe()
     if (this.locationsPromise) {
       this.getLocations()

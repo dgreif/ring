@@ -67,6 +67,29 @@ export const pluginName = 'homebridge-ring'
 const initialConnectionRetryDelay = 5000,
   maxConnectionRetryDelay = 5 * 60 * 1000
 
+function isTransientConnectionError(error: unknown) {
+  const seen = new Set<object>()
+  let current = error
+
+  while (current && typeof current === 'object' && !seen.has(current)) {
+    seen.add(current)
+    const { cause, response } = current as {
+        cause?: unknown
+        response?: { status?: unknown }
+      },
+      status = response?.status
+    if (
+      typeof status === 'number' &&
+      (status === 408 || status === 429 || status >= 500)
+    ) {
+      return true
+    }
+    current = cause
+  }
+
+  return false
+}
+
 export function getAccessoryClass(
   device: RingDevice,
 ): (new (...args: any[]) => BaseAccessory<RingDevice>) | null {
@@ -151,6 +174,11 @@ export class RingPlatform implements DynamicPlatformPlugin {
     [uuid: string]: PlatformAccessory
   } = {}
   private connectionRetryAttempt = 0
+  private connectionRetryTimeout?: ReturnType<typeof setTimeout>
+  private connectionPromise?: Promise<void>
+  private activeRingApi?: RingApi
+  private isShuttingDown = false
+  private isConnected = false
 
   public log
   public config
@@ -194,18 +222,34 @@ export class RingPlatform implements DynamicPlatformPlugin {
         )
       }
     })
+    this.api.on('shutdown', () => this.shutdown())
 
     this.homebridgeAccessories = {}
   }
 
   private connectToApiOnLaunch() {
+    if (
+      this.isShuttingDown ||
+      this.isConnected ||
+      this.connectionRetryTimeout ||
+      this.connectionPromise
+    ) {
+      return
+    }
+
     this.connectToApi()
       .then(() => {
-        this.connectionRetryAttempt = 0
+        if (!this.isShuttingDown) {
+          this.connectionRetryAttempt = 0
+        }
       })
       .catch((e) => {
         this.log.error('Error connecting to API')
         this.log.error(e)
+
+        if (this.isShuttingDown || !isTransientConnectionError(e)) {
+          return
+        }
 
         const delay = Math.min(
           initialConnectionRetryDelay * 2 ** this.connectionRetryAttempt,
@@ -215,8 +259,27 @@ export class RingPlatform implements DynamicPlatformPlugin {
         this.log.info(
           `Retrying connection to Ring in ${Math.round(delay / 1000)} seconds`,
         )
-        setTimeout(() => this.connectToApiOnLaunch(), delay)
+        this.connectionRetryTimeout = setTimeout(() => {
+          this.connectionRetryTimeout = undefined
+          this.connectToApiOnLaunch()
+        }, delay)
       })
+  }
+
+  private shutdown() {
+    this.isShuttingDown = true
+    if (this.connectionRetryTimeout) {
+      clearTimeout(this.connectionRetryTimeout)
+      this.connectionRetryTimeout = undefined
+    }
+
+    const ringApi = this.activeRingApi
+    this.activeRingApi = undefined
+    ringApi?.disconnect()
+  }
+
+  private isConnectionActive(ringApi: RingApi) {
+    return !this.isShuttingDown && this.activeRingApi === ringApi
   }
 
   configureAccessory(accessory: PlatformAccessory) {
@@ -228,17 +291,59 @@ export class RingPlatform implements DynamicPlatformPlugin {
   }
 
   async connectToApi() {
+    if (this.isShuttingDown) {
+      throw new Error('Cannot connect to Ring after Homebridge has shut down')
+    }
+    if (this.isConnected) {
+      return
+    }
+    if (this.connectionPromise) {
+      return this.connectionPromise
+    }
+
     const { api, config } = this,
-      systemId = getSystemId(api.user.storagePath()),
       ringApi = new RingApi({
         controlCenterDisplayName,
         ...config,
-        systemId,
-      }),
-      locations = await ringApi.getLocations(),
-      cachedAccessoryIds = Object.keys(this.homebridgeAccessories),
+        systemId: getSystemId(api.user.storagePath()),
+      })
+    this.activeRingApi = ringApi
+
+    const connectionPromise = this.configureAccessories(ringApi)
+      .then(() => {
+        if (this.isConnectionActive(ringApi)) {
+          this.isConnected = true
+        }
+      })
+      .catch((e) => {
+        if (this.activeRingApi === ringApi) {
+          this.activeRingApi = undefined
+          ringApi.disconnect()
+        }
+        throw e
+      })
+      .finally(() => {
+        if (this.connectionPromise === connectionPromise) {
+          this.connectionPromise = undefined
+        }
+      })
+
+    this.connectionPromise = connectionPromise
+    await connectionPromise
+  }
+
+  private async configureAccessories(ringApi: RingApi) {
+    const { api, config } = this,
+      locations = await ringApi.getLocations()
+    if (!this.isConnectionActive(ringApi)) {
+      return
+    }
+
+    const cachedAccessoryIds = Object.keys(this.homebridgeAccessories),
+      accessoryCache = { ...this.homebridgeAccessories },
       platformAccessories: PlatformAccessory[] = [],
       externalAccessories: PlatformAccessory[] = [],
+      previouslyBridgedCameras: PlatformAccessory[] = [],
       activeAccessoryIds: string[] = []
 
     logInfo('Found the following locations:')
@@ -249,8 +354,15 @@ export class RingPlatform implements DynamicPlatformPlugin {
 
     await Promise.all(
       locations.map(async (location) => {
-        const devices = await location.getDevices(),
-          { cameras, chimes, intercoms } = location,
+        if (!this.isConnectionActive(ringApi)) {
+          return
+        }
+        const devices = await location.getDevices()
+        if (!this.isConnectionActive(ringApi)) {
+          return
+        }
+
+        const { cameras, chimes, intercoms } = location,
           allDevices = [...devices, ...cameras, ...chimes, ...intercoms],
           securityPanel = devices.find(
             (x) => x.deviceType === RingDeviceType.SecurityPanel,
@@ -294,10 +406,14 @@ export class RingPlatform implements DynamicPlatformPlugin {
           })
         }
 
-        if (
+        const supportsLocationModes =
           config.locationModePollingSeconds &&
           (await location.supportsLocationModeSwitching())
-        ) {
+        if (!this.isConnectionActive(ringApi)) {
+          return
+        }
+
+        if (supportsLocationModes) {
           hapDevices.push({
             deviceType: 'location.mode',
             device: location,
@@ -329,15 +445,13 @@ export class RingPlatform implements DynamicPlatformPlugin {
               return
             }
 
-            if (isCamera && this.homebridgeAccessories[uuid]) {
+            if (isCamera && accessoryCache[uuid]) {
               // Camera was previously bridged.  Remove it from the platform so that it can be added as an external accessory
               this.log.warn(
                 `Camera ${displayName} was previously bridged. You will need to manually pair it as a new accessory.`,
               )
-              this.api.unregisterPlatformAccessories(pluginName, platformName, [
-                this.homebridgeAccessories[uuid],
-              ])
-              delete this.homebridgeAccessories[uuid]
+              previouslyBridgedCameras.push(accessoryCache[uuid])
+              delete accessoryCache[uuid]
             }
 
             const createHomebridgeAccessory = () => {
@@ -364,7 +478,7 @@ export class RingPlatform implements DynamicPlatformPlugin {
                 return accessory
               },
               homebridgeAccessory =
-                this.homebridgeAccessories[uuid] || createHomebridgeAccessory(),
+                accessoryCache[uuid] || createHomebridgeAccessory(),
               accessory = new AccessoryClass(
                 device as any,
                 homebridgeAccessory,
@@ -372,12 +486,24 @@ export class RingPlatform implements DynamicPlatformPlugin {
               )
             accessory.initBase()
 
-            this.homebridgeAccessories[uuid] = homebridgeAccessory
+            accessoryCache[uuid] = homebridgeAccessory
             activeAccessoryIds.push(uuid)
           },
         )
       }),
     )
+
+    if (!this.isConnectionActive(ringApi)) {
+      return
+    }
+
+    if (previouslyBridgedCameras.length) {
+      api.unregisterPlatformAccessories(
+        pluginName,
+        platformName,
+        previouslyBridgedCameras,
+      )
+    }
 
     if (platformAccessories.length) {
       api.registerPlatformAccessories(
@@ -391,9 +517,16 @@ export class RingPlatform implements DynamicPlatformPlugin {
       api.publishExternalAccessories(pluginName, externalAccessories)
     }
 
-    const staleAccessories = cachedAccessoryIds
-      .filter((cachedId) => !activeAccessoryIds.includes(cachedId))
-      .map((id) => this.homebridgeAccessories[id])
+    const previouslyBridgedCameraIds = new Set(
+        previouslyBridgedCameras.map(({ UUID }) => UUID),
+      ),
+      staleAccessories = cachedAccessoryIds
+        .filter(
+          (cachedId) =>
+            !activeAccessoryIds.includes(cachedId) &&
+            !previouslyBridgedCameraIds.has(cachedId),
+        )
+        .map((id) => this.homebridgeAccessories[id])
 
     staleAccessories.forEach((staleAccessory) => {
       logInfo(
@@ -408,6 +541,16 @@ export class RingPlatform implements DynamicPlatformPlugin {
         staleAccessories,
       )
     }
+
+    cachedAccessoryIds.forEach((cachedId) => {
+      if (!activeAccessoryIds.includes(cachedId)) {
+        delete this.homebridgeAccessories[cachedId]
+      }
+    })
+    activeAccessoryIds.forEach((activeAccessoryId) => {
+      this.homebridgeAccessories[activeAccessoryId] =
+        accessoryCache[activeAccessoryId]
+    })
 
     ringApi.onRefreshTokenUpdated.subscribe(
       ({ oldRefreshToken, newRefreshToken }) => {

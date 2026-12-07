@@ -3,7 +3,7 @@
  * local ffmpeg, standing in for a Ring camera's WebRTC call. Proves that
  * Ring-shaped RTP becomes a valid fragmented mp4 recording for HomeKit.
  */
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -90,6 +90,29 @@ describe('HomeKit Secure Video recording options', () => {
     expect(parameters.levels).toEqual([hap.H264Level.LEVEL4_0])
   })
 })
+
+/** pids of this process's ffmpeg children writing fragmented mp4 */
+function recordingFfmpegPids() {
+  return execFileSync('ps', ['-o', 'pid=,ppid=,command=', '-A'])
+    .toString()
+    .split('\n')
+    .map((line) => line.trim().split(/\s+/))
+    .filter(
+      ([, ppid, ...command]) =>
+        Number(ppid) === process.pid &&
+        command.join(' ').includes('frag_keyframe'),
+    )
+    .map(([pid]) => Number(pid))
+}
+
+function isRunning(pid: number) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
 
 describe.skipIf(!hasFfmpeg)('HomeKit Secure Video recording', () => {
   let delegate: RingRecordingDelegate | undefined,
@@ -182,5 +205,37 @@ describe.skipIf(!hasFfmpeg)('HomeKit Secure Video recording', () => {
     expect(arrivals[2]).toBeLessThan(500)
     const { format } = probe(packets)
     expect(Number(format.duration)).toBeGreaterThan(3)
+  }, 60000)
+
+  it('stops the recording ffmpeg when Ring ends the always-on call', async () => {
+    // big, noisy frames with a key frame every 2 seconds, so ffmpeg holds
+    // more than a pipe buffer of output when it is asked to stop
+    const camera = fakeCamera(
+      'testsrc2=size=640x360:rate=15,noise=alls=80:allf=t',
+      30,
+    )
+    persistentStream = new PersistentLiveStream(camera)
+    persistentStream.acquire('test')
+    delegate = new RingRecordingDelegate(camera, persistentStream)
+    delegate.updateRecordingConfiguration(configuration)
+    delegate.updateRecordingActive(true)
+
+    // let the prebuffer pipeline run partway into a fragment
+    await new Promise((resolve) => setTimeout(resolve, 5000))
+    const pids = recordingFfmpegPids()
+    expect(pids).toHaveLength(1)
+
+    try {
+      // Ring ends always-on calls on its own (answered_timeout)
+      camera.calls[0].stop()
+
+      const deadline = Date.now() + 10000
+      while (pids.some(isRunning) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 200))
+      }
+      expect(pids.filter(isRunning)).toEqual([])
+    } finally {
+      pids.filter(isRunning).forEach((pid) => process.kill(pid, 'SIGKILL'))
+    }
   }, 60000)
 })

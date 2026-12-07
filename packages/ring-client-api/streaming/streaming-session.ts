@@ -1,3 +1,4 @@
+import type { ChildProcess } from 'node:child_process'
 import { RtpPacket } from 'werift'
 import {
   FfmpegProcess,
@@ -33,6 +34,29 @@ export interface TranscodingHandle {
   stop(): void
   /** Emits once when this ffmpeg process exits or is stopped */
   readonly onExit: Observable<void>
+}
+
+/** How long ffmpeg gets to exit after SIGTERM before it is killed */
+const ffmpegKillDelayMs = 3000
+
+/**
+ * FfmpegProcess.stop() sends SIGTERM and pauses ffmpeg's stdout. On SIGTERM
+ * ffmpeg writes its remaining output first, such as the last mp4 fragment,
+ * and with stdout paused that write can block forever once it is bigger than
+ * the pipe buffer. Kill ffmpeg if it hasn't exited shortly after stopping.
+ */
+function killIfStillRunning(ff: FfmpegProcess, hasExited: () => boolean) {
+  setTimeout(() => {
+    if (hasExited()) {
+      return
+    }
+    // FfmpegProcess keeps its child process private
+    const child = (ff as unknown as { ff?: ChildProcess }).ff
+    if (child && child.exitCode === null && child.signalCode !== 'SIGKILL') {
+      logDebug('ffmpeg did not exit after stopping, killing it')
+      child.kill('SIGKILL')
+    }
+  }, ffmpegKillDelayMs).unref()
 }
 
 function getCleanSdp(sdp: string, includeVideo: boolean) {
@@ -151,7 +175,8 @@ export class StreamingSession extends Subscribed {
       onExit = new ReplaySubject<void>(1),
       subscriptions: Subscription[] = []
 
-    let exited = false
+    let exited = false,
+      processExited = false
     const handleExit = () => {
         if (exited) {
           return
@@ -174,7 +199,10 @@ export class StreamingSession extends Subscribed {
         ),
         ffmpegPath: getFfmpegPath(),
         stdoutCallback: ffmpegOptions.stdoutCallback,
-        exitCallback: handleExit,
+        exitCallback: () => {
+          processExited = true
+          handleExit()
+        },
         logLabel: `From Ring (${this.camera.name})`,
         logger: {
           error: logError,
@@ -183,6 +211,7 @@ export class StreamingSession extends Subscribed {
       }),
       stop = () => {
         ff.stop()
+        killIfStillRunning(ff, () => processExited)
         handleExit()
       }
 

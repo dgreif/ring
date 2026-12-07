@@ -206,6 +206,34 @@ export class RingPlatform implements DynamicPlatformPlugin {
     this.homebridgeAccessories[accessory.UUID] = accessory
   }
 
+  private persistRefreshTokens(ringApi: RingApi) {
+    let lastPersisted = this.config.refreshToken
+
+    ringApi.onRefreshTokenUpdated.subscribe(({ newRefreshToken }) => {
+      if (!lastPersisted || newRefreshToken === lastPersisted) {
+        return
+      }
+
+      try {
+        const replaced = updateHomebridgeConfig(this.api, (configContents) =>
+          configContents.replace(lastPersisted!, newRefreshToken),
+        )
+        if (replaced) {
+          lastPersisted = newRefreshToken
+        } else {
+          this.log.warn(
+            'Could not find the previous refresh token in config.json to replace. If Ring stops connecting, generate a new refresh token in the plugin settings.',
+          )
+        }
+      } catch (e) {
+        this.log.error(
+          'Could not save the refreshed Ring token to config.json. If Ring stops connecting after a restart, generate a new refresh token in the plugin settings.',
+        )
+        this.log.error(e as any)
+      }
+    })
+  }
+
   async connectToApi() {
     const { api, config } = this,
       systemId = getSystemId(api.user.storagePath()),
@@ -213,8 +241,13 @@ export class RingPlatform implements DynamicPlatformPlugin {
         controlCenterDisplayName,
         ...config,
         systemId,
-      }),
-      locations = await ringApi.getLocations(),
+      })
+
+    // Save rotated refresh tokens as soon as they appear. Subscribing only after
+    // device discovery could lose tokens rotated earlier, or when discovery fails.
+    this.persistRefreshTokens(ringApi)
+
+    const locations = await ringApi.getLocations(),
       cachedAccessoryIds = Object.keys(this.homebridgeAccessories),
       platformAccessories: PlatformAccessory[] = [],
       externalAccessories: PlatformAccessory[] = [],
@@ -387,17 +420,5 @@ export class RingPlatform implements DynamicPlatformPlugin {
         staleAccessories,
       )
     }
-
-    ringApi.onRefreshTokenUpdated.subscribe(
-      ({ oldRefreshToken, newRefreshToken }) => {
-        if (!oldRefreshToken) {
-          return
-        }
-
-        updateHomebridgeConfig(this.api, (configContents) => {
-          return configContents.replace(oldRefreshToken, newRefreshToken)
-        })
-      },
-    )
   }
 }

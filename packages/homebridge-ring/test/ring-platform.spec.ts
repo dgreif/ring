@@ -1,5 +1,11 @@
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BehaviorSubject } from 'rxjs'
@@ -229,18 +235,49 @@ describe('RingPlatform', () => {
     const onRefreshTokenUpdated = (getLocations.mock.contexts[0] as any)
       .restClient.onRefreshTokenUpdated
 
-    // Initial auth with no previous token should not touch the config
-    onRefreshTokenUpdated.next({ newRefreshToken: 'first-token' })
+    // Re-announcing the token already saved should not touch the config
+    onRefreshTokenUpdated.next({ newRefreshToken: 'old-token' })
     expect(readFileSync(configPath, 'utf8')).toBe(
       '{"refreshToken":"old-token"}',
     )
 
+    // Two rotations in a row: each replaces the last token we saved
+    onRefreshTokenUpdated.next({ newRefreshToken: 'first-token' })
     onRefreshTokenUpdated.next({
-      oldRefreshToken: 'old-token',
+      oldRefreshToken: 'first-token',
       newRefreshToken: 'new-token',
     })
     expect(readFileSync(configPath, 'utf8')).toBe(
       '{"refreshToken":"new-token"}',
     )
+  })
+
+  it('saves rotated tokens even when device discovery fails', async () => {
+    getLocations.mockImplementation(function (this: any) {
+      this.restClient.onRefreshTokenUpdated.next({
+        newRefreshToken: 'rotated-token',
+      })
+      return Promise.reject(new Error('discovery failed'))
+    })
+
+    await expect(createPlatform().connectToApi()).rejects.toThrow(
+      'discovery failed',
+    )
+    expect(readFileSync(configPath, 'utf8')).toBe(
+      '{"refreshToken":"rotated-token"}',
+    )
+  })
+
+  it('logs instead of throwing when config.json cannot be written', async () => {
+    await createPlatform().connectToApi()
+    const onRefreshTokenUpdated = (getLocations.mock.contexts[0] as any)
+      .restClient.onRefreshTokenUpdated
+    rmSync(configPath)
+    mkdirSync(configPath) // reading it as a file now fails
+
+    expect(() =>
+      onRefreshTokenUpdated.next({ newRefreshToken: 'new-token' }),
+    ).not.toThrow()
+    expect(log.error).toHaveBeenCalled()
   })
 })

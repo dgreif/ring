@@ -38,7 +38,7 @@ import {
 } from 'werift'
 import path from 'node:path'
 import type { Service } from 'homebridge'
-import { StreamLease } from './live-stream.ts'
+import { captureSnapshot, StreamLease } from './live-stream.ts'
 import type { PersistentLiveStream } from './live-stream.ts'
 import type { RingRecordingDelegate } from './camera-recording.ts'
 import { getRecordingOptions } from './camera-recording.ts'
@@ -338,12 +338,17 @@ export interface CameraSourceOptions {
 }
 
 // how long live view waits for the always-on call before starting its own
-const persistentStreamWaitMs = 3000
+const persistentStreamWaitMs = 3000,
+  // how long a snapshot taken from the open stream stays current
+  streamSnapshotLifetimeMs = 10000
 
 export class CameraSource implements CameraStreamingDelegate {
   public controller
   private sessions: { [sessionKey: string]: StreamingSessionWrapper } = {}
   private cachedSnapshot?: Buffer
+  // shown when no current snapshot can be loaded, instead of No Response
+  private lastGoodSnapshot?: Buffer
+  private lastStreamSnapshotAt = 0
   private ringCamera
   private persistentStream
 
@@ -445,23 +450,26 @@ export class CameraSource implements CameraStreamingDelegate {
       }`,
     )
 
-    try {
-      const previousSnapshot = this.cachedSnapshot,
-        newSnapshot = await this.ringCamera.getSnapshot({ uuid: imageUuid })
-      this.cachedSnapshot = newSnapshot
-
-      if (previousSnapshot !== newSnapshot) {
-        // Keep the snapshots in cache 2 minutes longer than their lifetime
-        // This allows users on LTE with wired camera to get snapshots each 60 second pull even though the cached snapshot is out of date
-        setTimeout(
-          () => {
-            if (this.cachedSnapshot === newSnapshot) {
-              this.cachedSnapshot = undefined
-            }
-          },
-          this.ringCamera.snapshotLifeTime + 2 * 60 * 1000,
+    const session = imageUuid ? undefined : this.persistentStream?.session
+    if (session) {
+      try {
+        this.cacheSnapshot(await captureSnapshot(session))
+        this.lastStreamSnapshotAt = Date.now()
+        logDebug(
+          `Snapshot taken from the open stream for ${
+            this.ringCamera.name
+          } (${getDurationSeconds(start)}s)`,
+        )
+        return
+      } catch (e: any) {
+        logDebug(
+          `Snapshot from the open stream failed for ${this.ringCamera.name}, asking Ring instead: ${e?.message}`,
         )
       }
+    }
+
+    try {
+      this.cacheSnapshot(await this.ringCamera.getSnapshot({ uuid: imageUuid }))
 
       logDebug(
         `Snapshot cached for ${this.ringCamera.name}${
@@ -487,6 +495,32 @@ export class CameraSource implements CameraStreamingDelegate {
     }
   }
 
+  private cacheSnapshot(newSnapshot: Buffer) {
+    const previousSnapshot = this.cachedSnapshot
+    this.cachedSnapshot = newSnapshot
+    this.lastGoodSnapshot = newSnapshot
+
+    if (previousSnapshot !== newSnapshot) {
+      // Keep the snapshots in cache 2 minutes longer than their lifetime
+      // This allows users on LTE with wired camera to get snapshots each 60 second pull even though the cached snapshot is out of date
+      setTimeout(
+        () => {
+          if (this.cachedSnapshot === newSnapshot) {
+            this.cachedSnapshot = undefined
+          }
+        },
+        this.ringCamera.snapshotLifeTime + 2 * 60 * 1000,
+      )
+    }
+  }
+
+  private get hasCurrentSnapshot() {
+    return (
+      this.ringCamera.hasSnapshotWithinLifetime ||
+      Date.now() - this.lastStreamSnapshotAt < streamSnapshotLifetimeMs
+    )
+  }
+
   private getCurrentSnapshot() {
     if (this.ringCamera.isOffline) {
       return readFileAsync(cameraOfflinePath)
@@ -502,12 +536,13 @@ export class CameraSource implements CameraStreamingDelegate {
       } for ${this.ringCamera.name}`,
     )
 
-    if (!this.ringCamera.hasSnapshotWithinLifetime) {
+    if (!this.hasCurrentSnapshot) {
       this.loadSnapshot().catch(logError)
     }
 
-    // may or may not have a snapshot cached
-    return this.cachedSnapshot
+    // may or may not have a snapshot cached. An old image is better than an
+    // error, which the Home app shows as No Response
+    return this.cachedSnapshot ?? this.lastGoodSnapshot
   }
 
   async handleSnapshotRequest(

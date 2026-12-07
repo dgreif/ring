@@ -254,3 +254,39 @@ export class PersistentLiveStream {
     }, delayMs)
   }
 }
+
+/**
+ * Takes a JPEG from an open call by decoding its next key frame. Much faster
+ * than asking Ring for a snapshot, and works for cameras whose Ring snapshots
+ * fail while they stream.
+ */
+export async function captureSnapshot(
+  session: StreamingSession,
+  timeoutMs = 8000,
+) {
+  const lease = new StreamLease(session, false),
+    chunks: Buffer[] = []
+
+  try {
+    const handle = await lease.startTranscoding({
+      audio: ['-an'],
+      video: ['-frames:v', '1', '-c:v', 'mjpeg', '-q:v', '3'],
+      output: ['-f', 'image2', 'pipe:1'],
+      stdoutCallback: (data) => chunks.push(data),
+    })
+
+    if (!handle) {
+      throw new Error('The call ended before a snapshot was taken')
+    }
+
+    await firstValueFrom(handle.onExit.pipe(timeout(timeoutMs)))
+  } finally {
+    lease.stop()
+  }
+
+  const snapshot = Buffer.concat(chunks)
+  if (snapshot.length === 0) {
+    throw new Error('No image in the stream')
+  }
+  return snapshot
+}

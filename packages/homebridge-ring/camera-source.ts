@@ -39,8 +39,10 @@ import {
 import type { StreamingSession } from 'ring-client-api/streaming/streaming-session'
 import path from 'node:path'
 
-const __dirname = new URL('.', import.meta.url).pathname,
-  mediaDirectory = path.join(__dirname.replace(/\/lib\/?$/, ''), 'media'),
+const mediaDirectory = path.join(
+    import.meta.dirname.replace(/[\\/]lib[\\/]?$/, ''),
+    'media',
+  ),
   readFileAsync = promisify(readFile),
   cameraOfflinePath = path.join(mediaDirectory, 'camera-offline.jpg'),
   snapshotsBlockedPath = path.join(mediaDirectory, 'snapshots-blocked.jpg')

@@ -7,6 +7,15 @@ import { join } from 'path'
 const systemIdFileName = '.ring.json'
 export const controlCenterDisplayName = 'homebridge-ring'
 
+export interface CameraOverride {
+  deviceId: string
+  hideLight?: boolean
+  hideSirenSwitch?: boolean
+  hideMotionSensor?: boolean
+  hideDoorbellSwitch?: boolean
+  hideInHomeDoorbellSwitch?: boolean
+}
+
 export interface RingPlatformConfig extends RingApiOptions {
   alarmOnEntryDelay?: boolean
   beamDurationSeconds?: number
@@ -19,10 +28,12 @@ export interface RingPlatformConfig extends RingApiOptions {
   hideInHomeDoorbellSwitch?: boolean
   hideAlarmSirenSwitch?: boolean
   hideDeviceIds?: string[]
+  cameraOverrides?: CameraOverride[]
   nightModeBypassFor: AlarmMode
   onlyDeviceTypes?: string[]
   showPanicButtons?: boolean
   disableLogs?: boolean
+  retryConnectMinutes?: number
 }
 
 export function updateHomebridgeConfig(
@@ -69,6 +80,19 @@ export function getSystemId(homebridgeStoragePath: string) {
   writeFileSync(filePath, JSON.stringify(ringContext))
 
   return systemId
+}
+
+/**
+ * The device identity every Ring login from this plugin must use, so that the
+ * 'send code' and 'enter code' steps look like the same device to Ring.
+ */
+export function loginIdentity(homebridgeStoragePath?: string) {
+  return {
+    controlCenterDisplayName,
+    systemId: homebridgeStoragePath
+      ? getSystemId(homebridgeStoragePath)
+      : undefined,
+  }
 }
 
 export const debug = process.env.RING_DEBUG === 'true'

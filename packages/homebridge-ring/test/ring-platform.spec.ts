@@ -1,5 +1,11 @@
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BehaviorSubject } from 'rxjs'
@@ -13,7 +19,12 @@ import {
   type MockInstance,
 } from 'vitest'
 import type { RingDevice } from 'ring-client-api'
-import { RingApi, RingDeviceCategory, RingDeviceType } from 'ring-client-api'
+import {
+  RingApi,
+  RingCamera,
+  RingDeviceCategory,
+  RingDeviceType,
+} from 'ring-client-api'
 import type { API, Logging, PlatformAccessory as HBAccessory } from 'homebridge'
 import { RingPlatform } from '../ring-platform.ts'
 import {
@@ -56,6 +67,12 @@ function fakeLocation(devices: RingDevice[], { supportsModes = false } = {}) {
     getLocationMode: vi.fn(() => Promise.resolve({ mode: 'disarmed' })),
   }
 }
+
+vi.mock('../camera.ts', () => ({
+  Camera: class {
+    initBase() {}
+  },
+}))
 
 describe('RingPlatform', () => {
   let storagePath: string,
@@ -119,6 +136,102 @@ describe('RingPlatform', () => {
       expect.stringContaining('Plugin is not configured'),
     )
     expect(RingApi.prototype.getLocations).not.toHaveBeenCalled()
+  })
+
+  it('logs one plain instruction when Ring rejects the saved token', async () => {
+    getLocations.mockRejectedValue(
+      new Error('Refresh token is not valid. Unable to authenticate'),
+    )
+    createPlatform()
+    homebridge.emit('didFinishLaunching')
+    await vi.waitFor(() => expect(log.error).toHaveBeenCalled())
+
+    expect(log.error).toHaveBeenCalledTimes(1)
+    expect(log.error).toHaveBeenCalledWith(
+      expect.stringContaining('Generate New Refresh Token'),
+    )
+  })
+
+  it('retries when Ring answers with a server error and retryConnectMinutes is set', async () => {
+    vi.useFakeTimers()
+    try {
+      const serverError = Object.assign(new Error(''), {
+        response: { status: 503 },
+      })
+      getLocations
+        .mockRejectedValueOnce(serverError)
+        .mockRejectedValueOnce(
+          new Error('Failed to refresh Ring access token (HTTP 502)'),
+        )
+        .mockResolvedValue([] as any)
+      createPlatform({ retryConnectMinutes: 5 })
+      homebridge.emit('didFinishLaunching')
+
+      await vi.advanceTimersByTimeAsync(0)
+      expect(getLocations).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(60_000) // first wait: 1 minute
+      expect(getLocations).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(2 * 60_000) // second wait: 2 minutes
+      expect(getLocations).toHaveBeenCalledTimes(3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('starts a retry from the token the failed attempt already saved', async () => {
+    vi.useFakeTimers()
+    try {
+      getLocations
+        .mockImplementationOnce(function (this: any) {
+          this.restClient.onRefreshTokenUpdated.next({
+            newRefreshToken: 'rotated-token',
+          })
+          return Promise.reject(
+            Object.assign(new Error(''), { response: { status: 500 } }),
+          )
+        })
+        .mockResolvedValue([] as any)
+      createPlatform({ retryConnectMinutes: 5 })
+      homebridge.emit('didFinishLaunching')
+
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(getLocations).toHaveBeenCalledTimes(2)
+      expect(readFileSync(configPath, 'utf8')).toBe(
+        '{"refreshToken":"rotated-token"}',
+      )
+      const retryApi = getLocations.mock.contexts[1] as any
+      expect(retryApi.restClient.refreshToken).toBe('rotated-token')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not retry when retryConnectMinutes is not set', async () => {
+    vi.useFakeTimers()
+    try {
+      getLocations.mockRejectedValue(new Error('getaddrinfo ENOTFOUND x'))
+      createPlatform()
+      homebridge.emit('didFinishLaunching')
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      expect(getLocations).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('never retries when Ring rejects the token', async () => {
+    vi.useFakeTimers()
+    try {
+      getLocations.mockRejectedValue(
+        new Error('Refresh token is not valid. Unable to authenticate'),
+      )
+      createPlatform({ retryConnectMinutes: 5 })
+      homebridge.emit('didFinishLaunching')
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      expect(getLocations).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('connects on didFinishLaunching and registers routed accessories', async () => {
@@ -229,18 +342,120 @@ describe('RingPlatform', () => {
     const onRefreshTokenUpdated = (getLocations.mock.contexts[0] as any)
       .restClient.onRefreshTokenUpdated
 
-    // Initial auth with no previous token should not touch the config
-    onRefreshTokenUpdated.next({ newRefreshToken: 'first-token' })
+    // Re-announcing the token already saved should not touch the config
+    onRefreshTokenUpdated.next({ newRefreshToken: 'old-token' })
     expect(readFileSync(configPath, 'utf8')).toBe(
       '{"refreshToken":"old-token"}',
     )
 
+    // Two rotations in a row: each replaces the last token we saved
+    onRefreshTokenUpdated.next({ newRefreshToken: 'first-token' })
     onRefreshTokenUpdated.next({
-      oldRefreshToken: 'old-token',
+      oldRefreshToken: 'first-token',
       newRefreshToken: 'new-token',
     })
     expect(readFileSync(configPath, 'utf8')).toBe(
       '{"refreshToken":"new-token"}',
+    )
+  })
+
+  it('saves rotated tokens even when device discovery fails', async () => {
+    getLocations.mockImplementation(function (this: any) {
+      this.restClient.onRefreshTokenUpdated.next({
+        newRefreshToken: 'rotated-token',
+      })
+      return Promise.reject(new Error('discovery failed'))
+    })
+
+    await expect(createPlatform().connectToApi()).rejects.toThrow(
+      'discovery failed',
+    )
+    expect(readFileSync(configPath, 'utf8')).toBe(
+      '{"refreshToken":"rotated-token"}',
+    )
+  })
+
+  it('logs instead of throwing when config.json cannot be written', async () => {
+    await createPlatform().connectToApi()
+    const onRefreshTokenUpdated = (getLocations.mock.contexts[0] as any)
+      .restClient.onRefreshTokenUpdated
+    rmSync(configPath)
+    mkdirSync(configPath) // reading it as a file now fails
+
+    expect(() =>
+      onRefreshTokenUpdated.next({ newRefreshToken: 'new-token' }),
+    ).not.toThrow()
+    expect(log.error).toHaveBeenCalled()
+  })
+
+  it('logs one plain line when Ring cannot be reached', async () => {
+    getLocations.mockRejectedValue(
+      Object.assign(new Error('getaddrinfo ENOTFOUND ring.com'), {
+        code: 'ENOTFOUND',
+      }),
+    )
+    createPlatform()
+    homebridge.emit('didFinishLaunching')
+    await vi.waitFor(() => expect(log.error).toHaveBeenCalled())
+
+    expect(log.error).toHaveBeenCalledTimes(1)
+    expect(log.error).toHaveBeenCalledWith(
+      'Ring could not be reached; devices will show No Response until Homebridge restarts.',
+    )
+  })
+
+  it('still logs the raw error for unknown connect failures', async () => {
+    getLocations.mockRejectedValue(new Error('something odd'))
+    createPlatform()
+    homebridge.emit('didFinishLaunching')
+    await vi.waitFor(() => expect(log.error).toHaveBeenCalledTimes(2))
+    expect(log.error).toHaveBeenCalledWith('Error connecting to API')
+  })
+
+  it('says why an accessory is hidden', async () => {
+    locations = [
+      fakeLocation([
+        contact(),
+        createRingDevice({
+          zid: 'odd',
+          name: 'Odd Device',
+          deviceType: 'made-up.type' as RingDeviceType,
+        }),
+      ]),
+    ]
+    await createPlatform({
+      disableLogs: false,
+      hideDeviceIds: [hap.uuid.generate('contact')],
+    }).connectToApi()
+    const lines = log.info.mock.calls.map((c) => String(c[0]))
+
+    expect(lines).toContainEqual(
+      expect.stringMatching(
+        /Hidden accessory .*Front Door.*hidden by your settings/,
+      ),
+    )
+    expect(lines).toContainEqual(
+      expect.stringMatching(
+        /Hidden accessory .*Odd Device.*not supported by this plugin/,
+      ),
+    )
+  })
+
+  it('tells the user to pair a configured camera in the Home app', async () => {
+    const camera = Object.create(RingCamera.prototype, {
+      id: { value: 1002 },
+      name: { value: 'Garage Cam' },
+      deviceType: { value: 'stickup_cam_mini' },
+    })
+    locations = [{ ...fakeLocation([]), cameras: [camera] } as any]
+    await createPlatform({ disableLogs: false }).connectToApi()
+    const lines = log.info.mock.calls.map((c) => String(c[0]))
+
+    expect(lines).toContainEqual(expect.stringContaining('Configured camera'))
+    expect(lines).toContainEqual(
+      expect.stringMatching(
+        /Garage Cam is a separate accessory.*Home app.*setup code/,
+      ),
     )
   })
 })

@@ -133,6 +133,18 @@ describe('SecurityPanel', () => {
     await vi.waitFor(() => expect(target.value).toBe(Target.DISARM))
   })
 
+  it('follows a later change to the failed state made outside HomeKit', async () => {
+    const { location, device, target } = setup()
+    location.armAway.mockRejectedValueOnce(new Error('door open'))
+
+    await target.setValue(Target.AWAY_ARM)
+    await vi.waitFor(() => expect(target.value).toBe(Target.DISARM))
+
+    // Armed Away from the keypad afterwards: HomeKit must show it
+    pushUpdate(device, { mode: 'all' })
+    expect(target.value).toBe(Target.AWAY_ARM)
+  })
+
   it('reports ALARM_TRIGGERED, and entry-delay only when alarmOnEntryDelay', () => {
     const plain = setup({}, 'all'),
       withEntryDelay = setup({ alarmOnEntryDelay: true }, 'all')

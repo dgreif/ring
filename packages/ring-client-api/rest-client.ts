@@ -14,7 +14,6 @@ import type {
   SessionResponse,
 } from './ring-types.ts'
 import { ReplaySubject } from 'rxjs'
-import assert from 'assert'
 import type { Credentials } from '@eneris/push-receiver/dist/types.d.js'
 // Import fetch from the same undici package as Agent. Node's global fetch is
 // backed by a bundled undici that can be a different major than the npm
@@ -230,15 +229,23 @@ function parseAuthConfig(rawRefreshToken?: string): AuthConfig | undefined {
     return
   }
 
+  let decoded: any
   try {
-    const config = JSON.parse(fromBase64(rawRefreshToken))
-    assert(config)
-    assert(config.rt)
-    return config
+    decoded = JSON.parse(fromBase64(rawRefreshToken))
   } catch {
-    return {
-      rt: rawRefreshToken,
+    // not an encoded token, so treat it as a plain refresh token
+  }
+
+  if (decoded && typeof decoded === 'object') {
+    if (!decoded.rt) {
+      throw new Error(
+        'The saved Ring refresh token is corrupted (it has no refresh token inside). Older versions could save it this way. Generate a new refresh token and restart. See https://github.com/dgreif/ring/wiki/Refresh-Tokens',
+      )
     }
+    return decoded
+  }
+  return {
+    rt: rawRefreshToken,
   }
 }
 

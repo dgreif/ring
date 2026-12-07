@@ -9,7 +9,7 @@ import { allAlarmStates, RingDeviceType } from 'ring-client-api'
 import { hap } from './hap.ts'
 import type { RingPlatformConfig } from './config.ts'
 import type { PlatformAccessory } from 'homebridge'
-import { logError, logInfo } from 'ring-client-api/util'
+import { logInfo } from 'ring-client-api/util'
 
 function isValidNightModeBypass(mode?: AlarmMode) {
   return mode && (mode === 'all' || mode === 'some')
@@ -165,22 +165,17 @@ export class SecurityPanel extends BaseDeviceAccessory {
         ? ' - Bypassing Sensors: ' + bypassSensorNames.join(', ')
         : ''
 
-    try {
-      if (state === State.AWAY_ARM) {
-        logInfo(`Arming (Away) ${this.device.name}${bypassLog}`)
-        await location.armAway(bypassSensorZids)
-      } else if (state === State.DISARM) {
-        logInfo(`Disarming ${this.device.name}`)
-        await location.disarm()
-      } else {
-        logInfo(`Arming (Home) ${this.device.name}${bypassLog}`)
-        await location.armHome(bypassSensorZids)
-      }
-    } catch (e: any) {
-      logError(e)
-      this.getService(hap.Service.SecuritySystem)
-        .getCharacteristic(hap.Characteristic.SecuritySystemTargetState)
-        .updateValue(this.getTargetState(this.device.data))
+    // Errors go to the base accessory, which logs them and puts the target
+    // state back to what Ring last reported.
+    if (state === State.AWAY_ARM) {
+      logInfo(`Arming (Away) ${this.device.name}${bypassLog}`)
+      await location.armAway(bypassSensorZids)
+    } else if (state === State.DISARM) {
+      logInfo(`Disarming ${this.device.name}`)
+      await location.disarm()
+    } else {
+      logInfo(`Arming (Home) ${this.device.name}${bypassLog}`)
+      await location.armHome(bypassSensorZids)
     }
   }
 }

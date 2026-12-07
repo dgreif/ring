@@ -7,6 +7,15 @@ import { join } from 'path'
 const systemIdFileName = '.ring.json'
 export const controlCenterDisplayName = 'homebridge-ring'
 
+export interface CameraOverride {
+  deviceId: string
+  hideLight?: boolean
+  hideSirenSwitch?: boolean
+  hideMotionSensor?: boolean
+  hideDoorbellSwitch?: boolean
+  hideInHomeDoorbellSwitch?: boolean
+}
+
 export interface RingPlatformConfig extends RingApiOptions {
   alarmOnEntryDelay?: boolean
   beamDurationSeconds?: number
@@ -19,6 +28,7 @@ export interface RingPlatformConfig extends RingApiOptions {
   hideInHomeDoorbellSwitch?: boolean
   hideAlarmSirenSwitch?: boolean
   hideDeviceIds?: string[]
+  cameraOverrides?: CameraOverride[]
   nightModeBypassFor: AlarmMode
   onlyDeviceTypes?: string[]
   showPanicButtons?: boolean

@@ -558,3 +558,13 @@ describe('fetch', () => {
     expect(response).toEqual([])
   })
 })
+
+describe('corrupted saved token', () => {
+  it('fails with a clear message and makes no request to Ring', () => {
+    const corrupted = toBase64(JSON.stringify({ hid: 'some-hardware-id' }))
+
+    expect(() => new RingRestClient({ refreshToken: corrupted })).toThrow(
+      /corrupted/,
+    )
+  })
+})

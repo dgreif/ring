@@ -3,4 +3,4 @@
 'homebridge-ring': patch
 ---
 
-Retry Ring session and startup discovery after transient failures, and dispose failed connection attempts cleanly.
+Recover Ring sessions and location discovery after transient auth errors; retry transient startup failures with bounded backoff and clean up failed connections.

@@ -127,6 +127,20 @@ describe('RingPlatform', () => {
     expect(RingApi.prototype.getLocations).not.toHaveBeenCalled()
   })
 
+  it('logs one plain instruction when Ring rejects the saved token', async () => {
+    getLocations.mockRejectedValue(
+      new Error('Refresh token is not valid. Unable to authenticate'),
+    )
+    createPlatform()
+    homebridge.emit('didFinishLaunching')
+    await vi.waitFor(() => expect(log.error).toHaveBeenCalled())
+
+    expect(log.error).toHaveBeenCalledTimes(1)
+    expect(log.error).toHaveBeenCalledWith(
+      expect.stringContaining('Generate New Refresh Token'),
+    )
+  })
+
   it('connects on didFinishLaunching and registers routed accessories', async () => {
     locations = [
       fakeLocation([

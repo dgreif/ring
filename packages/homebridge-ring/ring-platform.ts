@@ -185,6 +185,13 @@ export class RingPlatform implements DynamicPlatformPlugin {
       this.log.debug('didFinishLaunching')
       if (config.refreshToken) {
         this.connectToApi().catch((e) => {
+          const message = String(e?.message ?? e)
+          if (/refresh token is not valid|corrupted/i.test(message)) {
+            this.log.error(
+              'Ring rejected the saved refresh token. Open the Ring plugin settings in Homebridge, click "Generate New Refresh Token", save, and restart Homebridge. See https://github.com/dgreif/ring/wiki/Refresh-Tokens',
+            )
+            return
+          }
           this.log.error('Error connecting to API')
           this.log.error(e)
         })

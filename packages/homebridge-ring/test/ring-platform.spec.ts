@@ -155,6 +155,25 @@ describe('RingPlatform', () => {
     expect(homebridge.unregisterPlatformAccessories).not.toHaveBeenCalled()
   })
 
+  it('retries the startup connection after a failure', async () => {
+    vi.useFakeTimers()
+    const platform = createPlatform(),
+      connectToApi = vi
+        .spyOn(platform, 'connectToApi')
+        .mockRejectedValueOnce(new Error('temporary failure'))
+        .mockResolvedValueOnce()
+
+    homebridge.emit('didFinishLaunching')
+    await vi.waitFor(() =>
+      expect(log.error).toHaveBeenCalledWith('Error connecting to API'),
+    )
+    expect(connectToApi).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(connectToApi).toHaveBeenCalledTimes(2)
+    vi.useRealTimers()
+  })
+
   it('adds Panic Buttons and location mode accessories only when enabled', async () => {
     locations = [fakeLocation([panel()], { supportsModes: true })]
     await createPlatform().connectToApi()

@@ -486,7 +486,13 @@ export class RingApi extends Subscribed {
   private locationsPromise: Promise<Location[]> | undefined
   getLocations() {
     if (!this.locationsPromise) {
-      this.locationsPromise = this.fetchAndBuildLocations()
+      const locationsPromise = this.fetchAndBuildLocations()
+      this.locationsPromise = locationsPromise
+      locationsPromise.catch(() => {
+        if (this.locationsPromise === locationsPromise) {
+          this.locationsPromise = undefined
+        }
+      })
     }
 
     return this.locationsPromise
@@ -508,17 +514,15 @@ export class RingApi extends Subscribed {
 
   disconnect() {
     this.unsubscribe()
-    if (!this.locationsPromise) {
-      return
+    if (this.locationsPromise) {
+      this.getLocations()
+        .then((locations) =>
+          locations.forEach((location) => location.disconnect()),
+        )
+        .catch((e) => {
+          logError(e)
+        })
     }
-
-    this.getLocations()
-      .then((locations) =>
-        locations.forEach((location) => location.disconnect()),
-      )
-      .catch((e) => {
-        logError(e)
-      })
 
     this.restClient.clearTimeouts()
     clearTimeouts()

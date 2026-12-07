@@ -64,6 +64,8 @@ const ignoreHiddenDeviceTypes: string[] = [
 
 export const platformName = 'Ring'
 export const pluginName = 'homebridge-ring'
+const initialConnectionRetryDelay = 5000,
+  maxConnectionRetryDelay = 5 * 60 * 1000
 
 export function getAccessoryClass(
   device: RingDevice,
@@ -148,6 +150,7 @@ export class RingPlatform implements DynamicPlatformPlugin {
   private readonly homebridgeAccessories: {
     [uuid: string]: PlatformAccessory
   } = {}
+  private connectionRetryAttempt = 0
 
   public log
   public config
@@ -184,10 +187,7 @@ export class RingPlatform implements DynamicPlatformPlugin {
     this.api.on('didFinishLaunching', () => {
       this.log.debug('didFinishLaunching')
       if (config.refreshToken) {
-        this.connectToApi().catch((e) => {
-          this.log.error('Error connecting to API')
-          this.log.error(e)
-        })
+        this.connectToApiOnLaunch()
       } else {
         this.log.warn(
           'Plugin is not configured. Visit https://github.com/dgreif/ring/tree/main/packages/homebridge-ring#homebridge-configuration for more information.',
@@ -196,6 +196,27 @@ export class RingPlatform implements DynamicPlatformPlugin {
     })
 
     this.homebridgeAccessories = {}
+  }
+
+  private connectToApiOnLaunch() {
+    this.connectToApi()
+      .then(() => {
+        this.connectionRetryAttempt = 0
+      })
+      .catch((e) => {
+        this.log.error('Error connecting to API')
+        this.log.error(e)
+
+        const delay = Math.min(
+          initialConnectionRetryDelay * 2 ** this.connectionRetryAttempt,
+          maxConnectionRetryDelay,
+        )
+        this.connectionRetryAttempt++
+        this.log.info(
+          `Retrying connection to Ring in ${Math.round(delay / 1000)} seconds`,
+        )
+        setTimeout(() => this.connectToApiOnLaunch(), delay)
+      })
   }
 
   configureAccessory(accessory: PlatformAccessory) {

@@ -123,4 +123,30 @@ describe('RingApi device discovery from location endpoints', () => {
     expect(locations).toHaveLength(0)
     filtered.disconnect()
   })
+
+  it('retries location discovery after a failed request', async () => {
+    restClient.request.mockRejectedValueOnce(new Error('temporary failure'))
+
+    await expect(api.getLocations()).rejects.toThrow('temporary failure')
+    restClient.request.mockImplementation(({ url }: { url: string }) => {
+      if (url === deviceApi('locations')) {
+        return Promise.resolve(locationsResponse)
+      }
+      if (url === clientApi('ring_devices')) {
+        return Promise.resolve(buildRingDevicesResponse())
+      }
+      return Promise.resolve({})
+    })
+
+    await expect(api.getLocations()).resolves.toHaveLength(1)
+  })
+
+  it('clears timeouts when disconnected after location lookup failure', async () => {
+    restClient.request.mockRejectedValue(new Error('temporary failure'))
+
+    await expect(api.getLocations()).rejects.toThrow('temporary failure')
+    api.disconnect()
+
+    expect(restClient.clearTimeouts).toHaveBeenCalled()
+  })
 })

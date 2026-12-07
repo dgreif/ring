@@ -32,6 +32,8 @@ vi.mock('undici', async (importOriginal) => {
 })
 
 let sessionCreatedCount = 0,
+  failNextSessionCreation = false,
+  failNextAuthRefresh = false,
   client: RingRestClient
 const email = 'some@one.com',
   password = 'abc123!',
@@ -65,6 +67,14 @@ const email = 'some@one.com',
         }
 
         if (body.grant_type === 'refresh_token') {
+          if (
+            body.refresh_token === secondRefreshToken &&
+            failNextAuthRefresh
+          ) {
+            failNextAuthRefresh = false
+            return HttpResponse.json({ error: 'server_error' }, { status: 503 })
+          }
+
           if (body.refresh_token === refreshToken) {
             // Valid refresh token
             return HttpResponse.json(
@@ -168,6 +178,11 @@ const email = 'some@one.com',
     http.post(
       'https://api.ring.com/clients_api/session',
       async ({ request: req }) => {
+        if (failNextSessionCreation) {
+          failNextSessionCreation = false
+          return HttpResponse.json({}, { status: 401 })
+        }
+
         const authHeader = req.headers.get('Authorization')
 
         if (
@@ -213,6 +228,8 @@ async function wrapRefreshToken(rt: string) {
 
 beforeEach(() => {
   sessionCreatedCount = 0
+  failNextSessionCreation = false
+  failNextAuthRefresh = false
 })
 
 beforeAll(() => {
@@ -556,5 +573,27 @@ describe('fetch', () => {
     })
 
     expect(response).toEqual([])
+  })
+
+  it('retries requests after session recreation and auth refresh both fail', async () => {
+    const originalRefreshToken = await wrapRefreshToken(refreshToken)
+    client = new RingRestClient({ refreshToken: originalRefreshToken })
+    failNextSessionCreation = true
+    failNextAuthRefresh = true
+
+    await expect(
+      client.request({
+        url: 'https://api.ring.com/clients_api/some_endpoint',
+      }),
+    ).rejects.toThrow(
+      'Failed to refresh Ring access token (HTTP 503). The existing refresh token has been kept.',
+    )
+    expect(client.refreshToken).toBe(await wrapRefreshToken(secondRefreshToken))
+
+    await expect(
+      client.request({
+        url: 'https://api.ring.com/clients_api/some_endpoint',
+      }),
+    ).resolves.toEqual([])
   })
 })

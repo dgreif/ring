@@ -28,7 +28,9 @@ const fragmentLengthMs = 4000,
   // keep an on-demand call open this long after a recording, for the next event
   onDemandIdleMs = 30000,
   // extra fragments kept beyond the prebuffer, in case fragments are long
-  prebufferSlackMs = 8000
+  prebufferSlackMs = 8000,
+  // wait before starting the prebuffer pipeline again after ffmpeg exits
+  prebufferRetryMs = 2000
 
 let recordingDumpDir: string | undefined
 
@@ -319,6 +321,7 @@ export class RingRecordingDelegate implements CameraRecordingDelegate {
   private configuration?: CameraRecordingConfiguration
   private prebufferPipeline?: RecordingPipeline
   private prebufferSubscription?: Subscription
+  private prebufferRetryTimer?: ReturnType<typeof setTimeout>
   private onDemandPipeline?: Promise<RecordingPipeline | undefined>
   private onDemandIdleTimer?: ReturnType<typeof setTimeout>
   private readonly openStreams = new Map<number, AsyncQueue<Fmp4Fragment>>()
@@ -372,11 +375,19 @@ export class RingRecordingDelegate implements CameraRecordingDelegate {
     this.restartPrebuffer()
   }
 
+  private stopPrebufferPipeline() {
+    clearTimeout(this.prebufferRetryTimer)
+    this.prebufferRetryTimer = undefined
+    // clear it first, so its onEnded doesn't schedule a restart
+    const pipeline = this.prebufferPipeline
+    this.prebufferPipeline = undefined
+    pipeline?.stop()
+  }
+
   private restartPrebuffer() {
     this.prebufferSubscription?.unsubscribe()
     this.prebufferSubscription = undefined
-    this.prebufferPipeline?.stop()
-    this.prebufferPipeline = undefined
+    this.stopPrebufferPipeline()
 
     const { persistentStream, configuration } = this
     if (!persistentStream) {
@@ -392,23 +403,54 @@ export class RingRecordingDelegate implements CameraRecordingDelegate {
     persistentStream.acquire(prebufferConsumer)
     this.prebufferSubscription = persistentStream.onSessionChange.subscribe(
       (session) => {
-        this.prebufferPipeline?.stop()
-        this.prebufferPipeline = undefined
+        this.stopPrebufferPipeline()
 
         if (!session) {
           return
         }
 
-        const pipeline = new RecordingPipeline(
-          new StreamLease(session, false),
-          audio,
-          this.camera.name,
+        // subscribed before any pipeline's lease, so this is set before a
+        // pipeline ends because the call ended
+        let callEnded = false
+        this.prebufferSubscription?.add(
+          session.onCallEnded.subscribe(() => {
+            callEnded = true
+          }),
         )
-        this.prebufferPipeline = pipeline
-        pipeline.start().catch((e) => {
-          logError(e)
-          pipeline.stop()
-        })
+
+        const startPipeline = () => {
+          const pipeline = new RecordingPipeline(
+            new StreamLease(session, false),
+            audio,
+            this.camera.name,
+          )
+          this.prebufferPipeline = pipeline
+
+          // ffmpeg can exit on its own while the call goes on, for example
+          // when no key frame arrives in time at startup. Start it again
+          // rather than going without a prebuffer until the call ends.
+          pipeline.onEnded.subscribe(() => {
+            if (this.prebufferPipeline !== pipeline || callEnded) {
+              return
+            }
+            logInfo(
+              `HomeKit Secure Video stream for ${this.camera.name} stopped, restarting it`,
+            )
+            this.prebufferRetryTimer = setTimeout(() => {
+              this.prebufferRetryTimer = undefined
+              if (this.prebufferPipeline === pipeline && !callEnded) {
+                startPipeline()
+              }
+            }, prebufferRetryMs)
+          })
+
+          pipeline.start().catch((e) => {
+            logError(e)
+            pipeline.stop()
+          })
+        }
+
+        startPipeline()
       },
     )
   }

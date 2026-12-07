@@ -238,4 +238,32 @@ describe.skipIf(!hasFfmpeg)('HomeKit Secure Video recording', () => {
       pids.filter(isRunning).forEach((pid) => process.kill(pid, 'SIGKILL'))
     }
   }, 60000)
+
+  it('restarts the prebuffer pipeline when ffmpeg gives up waiting for video', async () => {
+    // a key frame every 10 seconds, and the fake camera ignores key frame
+    // requests, so a pipeline started between key frames finds no video
+    const camera = fakeCamera('testsrc=size=640x360:rate=15', 150)
+    persistentStream = new PersistentLiveStream(camera)
+    persistentStream.acquire('test')
+    await new Promise((resolve) => setTimeout(resolve, 3000))
+
+    delegate = new RingRecordingDelegate(camera, persistentStream)
+    delegate.updateRecordingConfiguration(configuration)
+    delegate.updateRecordingActive(true)
+
+    const deadline = Date.now() + 35000
+    let fragments = 0
+    while (Date.now() < deadline) {
+      const pipeline = (delegate as any).prebufferPipeline
+      fragments = pipeline?.getPrebuffer(60000).length ?? 0
+      if (fragments > 0) {
+        break
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500))
+    }
+
+    expect(fragments).toBeGreaterThan(0)
+    // the same always-on call, no new one
+    expect(camera.calls).toHaveLength(1)
+  }, 60000)
 })

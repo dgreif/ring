@@ -165,6 +165,40 @@ describe.skipIf(!hasFfmpeg)('LocalMotionDetector', () => {
     expect(camera.calls).toHaveLength(1)
   }, 30000)
 
+  it('asks for key frames when the camera sends them rarely', async () => {
+    // a key frame every 10 seconds
+    const camera = fakeCamera(movingBoxScene(1000, 1001), 150)
+    persistentStream = new PersistentLiveStream(camera)
+    detector = new LocalMotionDetector(
+      persistentStream,
+      camera.name,
+      motionSensitivities.medium,
+    )
+    detector.start()
+
+    // ffmpeg's startup grace is 5 seconds, then about one per second
+    await new Promise((resolve) => setTimeout(resolve, 9500))
+    expect(camera.calls[0].keyFrameRequests).toBeGreaterThanOrEqual(4)
+    expect(camera.calls[0].keyFrameRequests).toBeLessThanOrEqual(8)
+  }, 20000)
+
+  it('does not ask for key frames when the camera sends one each second', async () => {
+    const camera = fakeCamera(movingBoxScene(1000, 1001), 15)
+    persistentStream = new PersistentLiveStream(camera)
+    detector = new LocalMotionDetector(
+      persistentStream,
+      camera.name,
+      motionSensitivities.medium,
+      // slack for the encoder's timing
+      { keyFrameIntervalMs: 1500 },
+    )
+    detector.start()
+
+    await new Promise((resolve) => setTimeout(resolve, 9000))
+    // only the request made when ffmpeg starts
+    expect(camera.calls[0].keyFrameRequests).toBeLessThanOrEqual(2)
+  }, 20000)
+
   it('reports nothing for a still scene', async () => {
     const camera = fakeCamera(movingBoxScene(1000, 1001))
     persistentStream = new PersistentLiveStream(camera)

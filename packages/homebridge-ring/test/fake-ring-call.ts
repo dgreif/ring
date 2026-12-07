@@ -39,10 +39,20 @@ export class FakeRingCall {
   private sockets: Socket[] = []
   private source?: ChildProcess
   private readonly videoSource
+  private readonly keyFrameInterval
+  /** How many key frames were requested, as Ring would get a PLI */
+  keyFrameRequests = 0
 
-  /** `videoSource` is an ffmpeg lavfi graph producing the camera's picture */
-  constructor(videoSource = 'testsrc=size=640x360:rate=15') {
+  /**
+   * `videoSource` is an ffmpeg lavfi graph producing the camera's picture.
+   * `keyFrameInterval` is in frames, at 15 frames per second.
+   */
+  constructor(
+    videoSource = 'testsrc=size=640x360:rate=15',
+    keyFrameInterval = 15,
+  ) {
     this.videoSource = videoSource
+    this.keyFrameInterval = keyFrameInterval
   }
 
   async start() {
@@ -76,7 +86,7 @@ export class FakeRingCall {
       'ultrafast',
       // a key frame every second, like a camera that answers PLI quickly
       '-g',
-      '15',
+      String(this.keyFrameInterval),
       // send SPS/PPS in band, as Ring does
       '-bsf:v',
       'dump_extra',
@@ -110,7 +120,8 @@ export class FakeRingCall {
   }
 
   requestKeyFrame() {
-    // the source sends a key frame every second
+    // the source sends key frames on its own schedule
+    this.keyFrameRequests++
   }
 
   activateCameraSpeaker() {
@@ -129,13 +140,13 @@ export class FakeRingCall {
   }
 }
 
-export function fakeCamera(videoSource?: string) {
+export function fakeCamera(videoSource?: string, keyFrameInterval?: number) {
   const calls: FakeRingCall[] = [],
     camera: any = {
       name: 'Test Cam',
       calls,
       async startLiveCall() {
-        const call = new FakeRingCall(videoSource)
+        const call = new FakeRingCall(videoSource, keyFrameInterval)
         calls.push(call)
         await call.start()
         return new StreamingSession(camera, call as any)

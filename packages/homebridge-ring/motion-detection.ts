@@ -1,8 +1,10 @@
 /**
  * Motion detection from the camera's own video, for setups where Ring's
  * motion push notifications do not arrive (or arrive too late for HomeKit
- * Secure Video). Runs on the always-on stream: ffmpeg decodes a few small
- * grayscale frames per second and consecutive frames are compared.
+ * Secure Video). Runs on the always-on stream: ffmpeg decodes only the key
+ * frames, about one per second, into small grayscale images, and consecutive
+ * images are compared. Decoding every frame of several 1080p streams is too
+ * much for a Raspberry Pi; key frames alone cost a small fraction of that.
  */
 import { logDebug, logError, logInfo } from 'ring-client-api/util'
 import type { StreamingSession } from 'ring-client-api/streaming/streaming-session'
@@ -159,11 +161,15 @@ function formatPercent(fraction: number) {
 }
 
 const consumerName = 'motion-detection',
-  restartDelayMs = 5000
+  restartDelayMs = 5000,
+  startupGraceMs = 5000
 
 export interface LocalMotionDetectorOptions {
-  /** Frames analyzed per second */
-  fps?: number
+  /**
+   * Ask the camera for a key frame when none has arrived for this long, so
+   * that a camera with a long key frame interval is still checked this often
+   */
+  keyFrameIntervalMs?: number
   width?: number
   height?: number
   /** How long motion stays on after the last frame that showed motion */
@@ -181,7 +187,7 @@ export class LocalMotionDetector {
   private readonly persistentStream
   private readonly cameraName
   private readonly analyzer
-  private readonly fps
+  private readonly keyFrameIntervalMs
   private readonly width
   private readonly height
   private readonly holdMs
@@ -189,6 +195,8 @@ export class LocalMotionDetector {
   private lease?: StreamLease
   private holdTimer?: ReturnType<typeof setTimeout>
   private restartTimer?: ReturnType<typeof setTimeout>
+  private keyFrameTimer?: ReturnType<typeof setInterval>
+  private lastFrameAt = 0
   private peakChange = 0
   private running = false
 
@@ -197,7 +205,7 @@ export class LocalMotionDetector {
     cameraName: string,
     sensitivity: MotionSensitivity,
     {
-      fps = 3,
+      keyFrameIntervalMs = 1000,
       width = 160,
       height = 90,
       holdMs = 20000,
@@ -207,7 +215,7 @@ export class LocalMotionDetector {
     this.persistentStream = persistentStream
     this.cameraName = cameraName
     this.analyzer = new MotionAnalyzer(sensitivity, { triggerFrames })
-    this.fps = fps
+    this.keyFrameIntervalMs = keyFrameIntervalMs
     this.width = width
     this.height = height
     this.holdMs = holdMs
@@ -249,6 +257,8 @@ export class LocalMotionDetector {
   private stopAnalyzing() {
     clearTimeout(this.restartTimer)
     this.restartTimer = undefined
+    clearInterval(this.keyFrameTimer)
+    this.keyFrameTimer = undefined
     this.lease?.stop()
     this.lease = undefined
   }
@@ -262,20 +272,43 @@ export class LocalMotionDetector {
     }
 
     const lease = new StreamLease(session, false),
-      reader = new RawFrameReader(this.width * this.height, (frame) =>
-        this.onFrame(frame),
-      )
+      reader = new RawFrameReader(this.width * this.height, (frame) => {
+        this.lastFrameAt = Date.now()
+        this.onFrame(frame)
+      })
     this.lease = lease
+    // ffmpeg spends its first seconds reading the stream, and starting it
+    // already asks for a key frame
+    this.lastFrameAt = Date.now() + startupGraceMs
+
+    // each decoded frame is a key frame. Ask for one when the camera has not
+    // sent one recently
+    this.keyFrameTimer = setInterval(() => {
+      if (Date.now() - this.lastFrameAt >= this.keyFrameIntervalMs) {
+        lease.requestKeyFrame()
+      }
+    }, this.keyFrameIntervalMs)
 
     lease
       .startTranscoding({
-        // decoding is the expensive part; skip work that only improves the
-        // picture, since the frames are shrunk to a few thousand pixels
-        input: ['-skip_loop_filter', 'all', '-flags2', 'fast'],
+        // decoding is the expensive part: decode key frames only, and skip
+        // work that only improves the picture, since the frames are shrunk
+        // to a few thousand pixels
+        input: [
+          '-skip_frame',
+          'nokey',
+          '-skip_loop_filter',
+          'all',
+          '-flags2',
+          'fast',
+        ],
         audio: ['-an'],
         video: [
+          // one output image per decoded key frame, never duplicated
+          '-fps_mode',
+          'passthrough',
           '-vf',
-          `fps=${this.fps},scale=${this.width}:${this.height}:flags=area,format=gray`,
+          `scale=${this.width}:${this.height}:flags=area,format=gray`,
         ],
         output: ['-f', 'rawvideo', 'pipe:1'],
         stdoutCallback: (data) => reader.push(data),

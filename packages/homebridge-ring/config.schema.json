@@ -95,7 +95,7 @@
       "videoMotionDetection": {
         "title": "Motion Detection from Video for Wired Cameras (Experimental)",
         "type": "boolean",
-        "description": "Detects motion in each wired camera's own video instead of relying only on Ring's motion alerts, which can be slow or missing. Keeps a live stream open to the camera (like Always-On Streaming) and decodes a few small frames per second, which uses some CPU on the Homebridge server. Never applied to battery cameras."
+        "description": "Detects motion in each wired camera's own video instead of relying only on Ring's motion alerts, which can be slow or missing. Keeps a live stream open to the camera (like Always-On Streaming) and decodes about one small frame per second, which uses a little CPU on the Homebridge server. Never applied to battery cameras."
       },
       "videoMotionSensitivity": {
         "title": "Video Motion Sensitivity",

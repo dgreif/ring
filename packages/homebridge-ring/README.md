@@ -156,12 +156,12 @@ Things to know before you turn it on:
 
 ### Motion Detection from Video (Experimental)
 
-HomeKit Secure Video records when the camera's motion sensor reports motion, and the plugin normally learns about motion from Ring's push alerts. If those alerts arrive late or not at all, set `videoMotionDetection` to `true`. The plugin then keeps a live stream open to each wired camera (as with `alwaysOnStreaming`), decodes three small grayscale frames per second and reports motion when enough of the picture changes between frames. Ring's alerts still count too.
+HomeKit Secure Video records when the camera's motion sensor reports motion, and the plugin normally learns about motion from Ring's push alerts. If those alerts arrive late or not at all, set `videoMotionDetection` to `true`. The plugin then keeps a live stream open to each wired camera (as with `alwaysOnStreaming`), decodes about one small grayscale image per second (from the video's key frames only, to keep CPU use low) and reports motion when enough of the picture changes between frames. Ring's alerts still count too.
 
 - Motion appears in the log as `<camera> Detected Motion in video (2.1% of the image changed)`. Use those numbers to pick `videoMotionSensitivity`: `low`, `medium` (default) or `high`.
 - Brightness changes, such as a light turning on or the camera switching to night vision, are ignored. Trees, rain and passing headlights can still trigger it.
 - Ring's motion zones, schedules and smart alerts don't apply.
-- The camera's full video is decoded on the Homebridge server, which uses CPU for each camera. Check the server's load after turning it on.
+- Only the video's key frames are decoded, about one per second per camera, which keeps CPU use low even on a Raspberry Pi. When a camera sends key frames less often, the plugin asks it for one each second, which adds a little to the camera's upload.
 - It never applies to battery cameras.
 
 ### Supported Devices via Ring Alarm and Ring Smart Lighting Hubs

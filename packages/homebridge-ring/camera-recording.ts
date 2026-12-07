@@ -7,6 +7,8 @@ import type {
   HDSProtocolSpecificErrorReason,
   RecordingPacket,
 } from 'homebridge'
+import { createWriteStream, existsSync, type WriteStream } from 'node:fs'
+import { join } from 'node:path'
 import { logDebug, logError, logInfo } from 'ring-client-api/util'
 import type { Subscription } from 'rxjs'
 import { ReplaySubject, Subject } from 'rxjs'
@@ -28,6 +30,28 @@ const fragmentLengthMs = 4000,
   // extra fragments kept beyond the prebuffer, in case fragments are long
   prebufferSlackMs = 8000
 
+let recordingDumpDir: string | undefined
+
+/**
+ * For troubleshooting: when `dir` exists, each HKSV recording is also saved
+ * there as an mp4, exactly as it is sent to HomeKit.
+ */
+export function setRecordingDumpDir(dir: string) {
+  recordingDumpDir = dir
+}
+
+function openRecordingDump(cameraName: string, streamId: number) {
+  if (!recordingDumpDir || !existsSync(recordingDumpDir)) {
+    return undefined
+  }
+
+  const time = new Date().toISOString().replace(/[:.]/g, '-'),
+    name = `${cameraName.replace(/[^\w-]+/g, '_')}-${time}-${streamId}.mp4`,
+    stream = createWriteStream(join(recordingDumpDir, name))
+  stream.on('error', logError)
+  return stream
+}
+
 export function getRecordingOptions(): CameraRecordingOptions {
   const { H264Profile, H264Level, AudioRecordingSamplerate } = hap
 
@@ -42,9 +66,11 @@ export function getRecordingOptions(): CameraRecordingOptions {
     video: {
       type: hap.VideoCodecType.H264,
       parameters: {
-        // Ring's video is copied as is, so offer every profile and level
-        profiles: [H264Profile.BASELINE, H264Profile.MAIN, H264Profile.HIGH],
-        levels: [H264Level.LEVEL3_1, H264Level.LEVEL3_2, H264Level.LEVEL4_0],
+        // Ring's video is copied, not encoded, so offer only what Ring sends:
+        // High profile. Ring marks it level 4.1, which HomeKit can't select;
+        // the pipeline relabels it 4.0 (see videoArgs).
+        profiles: [H264Profile.HIGH],
+        levels: [H264Level.LEVEL4_0],
       },
       // the sizes HAP-NodeJS's own HKSV example offers; HomeKit picks one,
       // but Ring's video is copied at its own size either way
@@ -78,6 +104,15 @@ export function getRecordingOptions(): CameraRecordingOptions {
     },
   }
 }
+
+/**
+ * Copy Ring's H.264 without encoding it, and mark it level 4.0 (level_idc
+ * 40) so it matches the level HomeKit selected. Ring's 1080p streams say 4.1,
+ * but for High profile 4.0 and 4.1 differ only in maximum bitrate (20 vs 50
+ * Mbps), and Ring streams stay around 2 Mbps. Write the level as `40`: the
+ * filter reads `4.0` as level_idc 4, which is not a valid level.
+ */
+export const videoArgs = ['-vcodec', 'copy', '-bsf:v', 'h264_metadata=level=40']
 
 const samplerateHz = [8000, 16000, 24000, 32000, 44100, 48000]
 
@@ -178,7 +213,7 @@ export class RecordingPipeline {
               `${audio.bitrateKbps}k`,
             ]
           : ['-an'],
-        video: ['-vcodec', 'copy'],
+        video: videoArgs,
         output: [
           '-f',
           'mp4',
@@ -484,7 +519,9 @@ export class RingRecordingDelegate implements CameraRecordingDelegate {
 
     const queue = new AsyncQueue<Fmp4Fragment>(),
       subscriptions: Subscription[] = [],
-      closeQueue = () => queue.close()
+      closeQueue = () => queue.close(),
+      stats = { fragments: 0, bytes: 0 }
+    let dump: WriteStream | undefined
 
     this.openStreams.set(streamId, queue)
     signal?.addEventListener('abort', closeQueue)
@@ -520,13 +557,15 @@ export class RingRecordingDelegate implements CameraRecordingDelegate {
         pipeline.onEnded.subscribe(closeQueue),
       )
 
+      dump = openRecordingDump(this.camera.name, streamId)
+      dump?.write(init)
+      stats.bytes += init.length
       yield { data: init, isLast: false }
 
       // Hold one fragment back, so the last one can be marked isLast when the
       // stream ends from our side
       const rebaser = new FragmentTimeRebaser()
-      let held = await queue.next(),
-        fragmentCount = 0
+      let held = await queue.next()
 
       while (held) {
         const next = await queue.next(),
@@ -537,19 +576,25 @@ export class RingRecordingDelegate implements CameraRecordingDelegate {
           return
         }
 
-        fragmentCount++
-        yield { data: rebaser.rebase(held.data), isLast }
+        const data = rebaser.rebase(held.data)
+        stats.fragments++
+        stats.bytes += data.length
+        dump?.write(data)
+        yield { data, isLast }
 
         if (isLast) {
-          logDebug(
-            `HomeKit Secure Video recording for ${this.camera.name} ended after ${fragmentCount} fragments`,
-          )
           return
         }
 
         held = next
       }
     } finally {
+      logInfo(
+        `HomeKit Secure Video recording for ${this.camera.name} sent ${stats.fragments} fragments (${Math.round(stats.bytes / 1024)} KiB) in ${((Date.now() - start) / 1000).toFixed(1)}s${
+          dump ? `, saved to ${dump.path as string}` : ''
+        }`,
+      )
+      dump?.end()
       signal?.removeEventListener('abort', closeQueue)
       subscriptions.forEach((subscription) => subscription.unsubscribe())
       queue.close()

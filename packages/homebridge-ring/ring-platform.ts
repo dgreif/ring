@@ -1,3 +1,4 @@
+import { join } from 'node:path'
 import {
   RingApi,
   RingCamera,
@@ -37,6 +38,7 @@ import { Fan } from './fan.ts'
 import { Outlet } from './outlet.ts'
 import { Switch } from './switch.ts'
 import { Camera } from './camera.ts'
+import { setRecordingDumpDir } from './camera-recording.ts'
 import { PanicButtons } from './panic-buttons.ts'
 import type { RefreshTokenAuth } from 'ring-client-api/rest-client'
 import { logInfo, useLogger } from 'ring-client-api/util'
@@ -207,6 +209,8 @@ export class RingPlatform implements DynamicPlatformPlugin {
   }
 
   async connectToApi() {
+    setRecordingDumpDir(join(this.api.user.storagePath(), 'hksv-debug'))
+
     const { api, config } = this,
       systemId = getSystemId(api.user.storagePath()),
       ringApi = new RingApi({

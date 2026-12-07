@@ -11,7 +11,10 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { setFfmpegPath } from 'ring-client-api/ffmpeg'
 import type { RecordingPacket } from 'homebridge'
 import { hap } from './harness.ts'
-import { RingRecordingDelegate } from '../camera-recording.ts'
+import {
+  getRecordingOptions,
+  RingRecordingDelegate,
+} from '../camera-recording.ts'
 import { PersistentLiveStream } from '../live-stream.ts'
 import { fakeCamera, hasFfmpeg } from './fake-ring-call.ts'
 
@@ -64,7 +67,7 @@ function probe(packets: RecordingPacket[]) {
     '-v',
     'error',
     '-show_entries',
-    'stream=codec_name,codec_type,sample_rate:format=duration',
+    'stream=codec_name,codec_type,sample_rate,level:format=duration',
     '-of',
     'json',
     file,
@@ -79,6 +82,14 @@ function firstVideoDecodeTime(fragment: Buffer) {
     ? fragment.readBigUInt64BE(tfdt + 8)
     : BigInt(fragment.readUInt32BE(tfdt + 8))
 }
+
+describe('HomeKit Secure Video recording options', () => {
+  it('offers only the H.264 format the copied Ring video is labeled with', () => {
+    const { parameters } = getRecordingOptions().video
+    expect(parameters.profiles).toEqual([hap.H264Profile.HIGH])
+    expect(parameters.levels).toEqual([hap.H264Level.LEVEL4_0])
+  })
+})
 
 describe.skipIf(!hasFfmpeg)('HomeKit Secure Video recording', () => {
   let delegate: RingRecordingDelegate | undefined,
@@ -116,7 +127,12 @@ describe.skipIf(!hasFfmpeg)('HomeKit Secure Video recording', () => {
     const { streams, format } = probe(packets)
     expect(streams).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ codec_type: 'video', codec_name: 'h264' }),
+        // relabeled to level 4.0, the only level offered to HomeKit
+        expect.objectContaining({
+          codec_type: 'video',
+          codec_name: 'h264',
+          level: 40,
+        }),
         expect.objectContaining({
           codec_type: 'audio',
           codec_name: 'aac',

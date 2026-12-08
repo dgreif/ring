@@ -22,6 +22,34 @@ and third party devices that connect to the Ring Alarm System.
 
 If you are having issues, please look for related articles in the [wiki](https://github.com/dgreif/ring/wiki) and search existing [Issues](https://github.com/dgreif/ring/issues) before opening a new Issue/Discussion
 
+## Quick start
+
+1. In the Homebridge UI, open **Plugins**, search for `homebridge-ring` and click **Install**.
+2. Open the plugin's **Settings** and click **Generate New Refresh Token**. Sign in to Ring and enter the 2-factor code when asked. Do not paste your Ring password anywhere else.
+3. Click **Save**, then restart Homebridge.
+4. Pair each camera and doorbell separately in the Home app. They are not part of the bridge: use **Add Accessory** and enter the same Homebridge PIN, or scan its QR code.
+
+## Troubleshooting by log message
+
+Find the line in your Homebridge log, then follow the action beside it. The first column is part of the exact text the plugin logs.
+
+| Log message contains                                                 | What it means                                                                                      | What to do                                                                                                                    |
+| -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `Plugin is not configured`                                           | No `refreshToken` is set.                                                                          | Follow the Quick start above to generate one, save, and restart.                                                              |
+| `Failed to fetch oauth token from Ring`                              | Ring rejected the refresh token, or it has expired or been replaced.                               | Generate a new refresh token in the plugin settings, save, and restart.                                                       |
+| `You have requested too many 2fa codes`                              | Ring limits 2-factor codes to 10 in 10 minutes.                                                    | Wait 10 minutes, then try again.                                                                                              |
+| `Error connecting to API`                                            | The plugin could not log in to Ring or load your locations. The next log line has the real reason. | Read the line after it. If it is a Ring server error, restart Homebridge later. If it is about the token, generate a new one. |
+| `failed to reach Ring server`                                        | The network or Ring's servers were unreachable. The plugin retries every 5 seconds.                | Check that the Homebridge machine can reach the internet. No action if it recovers on its own.                                |
+| `Hidden accessory`                                                   | A device was skipped because of a hide setting, `onlyDeviceTypes`, or because it is not supported. | Nothing is wrong. To show it, remove it from `hideDeviceIds` or adjust `onlyDeviceTypes`.                                     |
+| `Configuring cached accessory`                                       | Homebridge is loading a device it remembered from last time.                                       | Normal at startup. No action.                                                                                                 |
+| `Adding new accessory`                                               | A new device was found and added to the bridge.                                                    | Normal. It appears in the Home app shortly.                                                                                   |
+| `Removing stale cached accessory`                                    | A device Ring no longer reports (or that you now hide) was removed.                                | Normal. If it was removed by mistake, check your hide settings and that the device is online in the Ring app.                 |
+| `was previously bridged`                                             | A camera used to be on the bridge and must now be paired on its own.                               | Remove the old camera in the Home app, then pair it as a new accessory.                                                       |
+| `Configured camera`                                                  | A camera was set up as its own accessory.                                                          | Pair it in the Home app if you have not already.                                                                              |
+| `Your Ring config has`                                               | `locationIds` is an empty list, so no devices are found.                                           | Remove `locationIds` or list the locations you want.                                                                          |
+| `Failed to connect push notification receiver`                       | Motion and doorbell events cannot be received.                                                     | Check that your network allows TCP port 5228 and the host `mtalk.google.com`.                                                 |
+| `Connection to the push notification server has failed unexpectedly` | The push connection dropped.                                                                       | Same as above. Event notifications may be delayed until it reconnects.                                                        |
+
 ## Installation
 
 The easiest way is to search for `homebridge-ring` in the plugins tab of [homebridge-config-ui-x](https://www.npmjs.com/package/homebridge-config-ui-x) and click Install. From a terminal, with a global installation of `homebridge`:

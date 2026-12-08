@@ -1,6 +1,10 @@
 import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
-import { InvalidAuthResponseError, RingRestClient } from '../rest-client.ts'
+import {
+  getRetryDelay,
+  InvalidAuthResponseError,
+  RingRestClient,
+} from '../rest-client.ts'
 import { clearTimeouts, getHardwareId, toBase64 } from '../util.ts'
 import * as util from '../util.ts'
 import { firstValueFrom } from 'rxjs'
@@ -556,5 +560,48 @@ describe('fetch', () => {
     })
 
     expect(response).toEqual([])
+  })
+})
+
+describe('retries without a response', () => {
+  it('doubles the wait up to 5 minutes, spread by 20%', () => {
+    const waits = [0, 1, 2, 3, 4, 5, 6, 10, 8000].map((retryCount) =>
+      getRetryDelay(retryCount, () => 0.5),
+    )
+    expect(waits).toEqual([
+      5000, 10000, 20000, 40000, 80000, 160000, 300000, 300000, 300000,
+    ])
+    expect(getRetryDelay(0, () => 0)).toBe(4000)
+    expect(getRetryDelay(0, () => 1)).toBe(6000)
+    expect(getRetryDelay(8000, () => 1)).toBe(360000)
+  })
+
+  it('waits longer after each failed attempt', async () => {
+    let attempts = 0
+    server.use(
+      http.get('https://api.ring.com/clients_api/unreachable', () => {
+        attempts++
+        return attempts <= 4 ? HttpResponse.error() : HttpResponse.json([])
+      }),
+    )
+    vi.spyOn(Math, 'random').mockReturnValue(0.5)
+    vi.spyOn(util, 'logError').mockImplementation(() => {})
+    vi.spyOn(util, 'logDebug').mockImplementation(() => {})
+    const delay = vi.spyOn(util, 'delay').mockResolvedValue(undefined)
+
+    try {
+      client = new RingRestClient({ refreshToken })
+      const response = await client.request({
+        url: 'https://api.ring.com/clients_api/unreachable',
+      })
+
+      expect(response).toEqual([])
+      expect(attempts).toBe(5)
+      expect(delay.mock.calls.map(([ms]) => ms)).toEqual([
+        5000, 10000, 20000, 40000,
+      ])
+    } finally {
+      vi.restoreAllMocks()
+    }
   })
 })

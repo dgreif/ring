@@ -178,3 +178,57 @@
     form.onCancel(() => showLoginForm())
   }
 </script>
+
+<div id="ring-support" class="mt-3">
+  <button id="ring-support-button" class="btn btn-link m-0 p-0">
+    <i class="fa fa-copy mr-2"></i>
+    Copy support info
+  </button>
+  <div id="ring-support-box" style="display: none">
+    <p id="ring-support-hint" class="small mb-1"></p>
+    <textarea
+      id="ring-support-text"
+      class="form-control"
+      rows="12"
+      readonly
+    ></textarea>
+  </div>
+</div>
+
+<script type="module">
+  const { homebridge } = window
+  const supportButton = document.getElementById('ring-support-button')
+  const supportBox = document.getElementById('ring-support-box')
+  const supportText = document.getElementById('ring-support-text')
+  const supportHint = document.getElementById('ring-support-hint')
+
+  supportButton?.addEventListener('click', async () => {
+    homebridge.showSpinner()
+
+    try {
+      const [config] = await homebridge.getPluginConfig()
+      // The server removes tokens, emails and passwords before replying
+      const text = await homebridge.request('/support-info', { config })
+
+      supportText.value = text
+      supportBox.style.setProperty('display', 'block')
+
+      try {
+        await navigator.clipboard.writeText(text)
+        supportHint.textContent = 'Copied. You can paste it into your report.'
+      } catch {
+        // The clipboard can be blocked inside the settings window
+        supportText.focus()
+        supportText.select()
+        supportHint.textContent =
+          'Could not copy automatically. The text is selected: press Ctrl+C (Cmd+C on Mac) to copy it.'
+      }
+    } catch (/** @type {any} */ e) {
+      // eslint-disable-next-line no-console
+      console.error(e)
+      homebridge.toast.error(e.message, 'Could not get support info')
+    } finally {
+      homebridge.hideSpinner()
+    }
+  })
+</script>

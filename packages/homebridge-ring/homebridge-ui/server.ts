@@ -8,6 +8,11 @@ import {
   InvalidAuthResponseError,
   RingRestClient,
 } from 'ring-client-api/rest-client'
+import {
+  buildSupportInfo,
+  isRunningInDocker,
+  readPluginVersion,
+} from './support-info.ts'
 import { controlCenterDisplayName, getSystemId } from '../config.ts'
 
 interface LoginRequest {
@@ -36,9 +41,20 @@ class PluginUiServer extends HomebridgePluginUiServer {
 
     this.onRequest('/send-code', this.generateCode)
     this.onRequest('/token', this.generateToken)
+    this.onRequest('/support-info', this.supportInfo)
 
     this.ready()
   }
+
+  supportInfo = (payload?: { config?: unknown }) =>
+    buildSupportInfo({
+      pluginVersion: readPluginVersion(),
+      nodeVersion: process.version,
+      platform: process.platform,
+      arch: process.arch,
+      docker: isRunningInDocker(),
+      config: payload?.config,
+    })
 
   generateCode = async ({ email, password }: LoginRequest) => {
     console.log(`Logging in with email '${email}'`)

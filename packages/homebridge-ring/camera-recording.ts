@@ -7,8 +7,6 @@ import type {
   HDSProtocolSpecificErrorReason,
   RecordingPacket,
 } from 'homebridge'
-import { createWriteStream, existsSync, type WriteStream } from 'node:fs'
-import { join } from 'node:path'
 import { logDebug, logError, logInfo } from 'ring-client-api/util'
 import type { Subscription } from 'rxjs'
 import { ReplaySubject, Subject } from 'rxjs'
@@ -31,28 +29,6 @@ const fragmentLengthMs = 4000,
   prebufferSlackMs = 8000,
   // wait before starting the prebuffer pipeline again after ffmpeg exits
   prebufferRetryMs = 2000
-
-let recordingDumpDir: string | undefined
-
-/**
- * For troubleshooting: when `dir` exists, each HKSV recording is also saved
- * there as an mp4, exactly as it is sent to HomeKit.
- */
-export function setRecordingDumpDir(dir: string) {
-  recordingDumpDir = dir
-}
-
-function openRecordingDump(cameraName: string, streamId: number) {
-  if (!recordingDumpDir || !existsSync(recordingDumpDir)) {
-    return undefined
-  }
-
-  const time = new Date().toISOString().replace(/[:.]/g, '-'),
-    name = `${cameraName.replace(/[^\w-]+/g, '_')}-${time}-${streamId}.mp4`,
-    stream = createWriteStream(join(recordingDumpDir, name))
-  stream.on('error', logError)
-  return stream
-}
 
 export function getRecordingOptions(): CameraRecordingOptions {
   const { H264Profile, H264Level, AudioRecordingSamplerate } = hap
@@ -563,7 +539,6 @@ export class RingRecordingDelegate implements CameraRecordingDelegate {
       subscriptions: Subscription[] = [],
       closeQueue = () => queue.close(),
       stats = { fragments: 0, bytes: 0 }
-    let dump: WriteStream | undefined
 
     this.openStreams.set(streamId, queue)
     signal?.addEventListener('abort', closeQueue)
@@ -599,8 +574,6 @@ export class RingRecordingDelegate implements CameraRecordingDelegate {
         pipeline.onEnded.subscribe(closeQueue),
       )
 
-      dump = openRecordingDump(this.camera.name, streamId)
-      dump?.write(init)
       stats.bytes += init.length
       yield { data: init, isLast: false }
 
@@ -621,7 +594,6 @@ export class RingRecordingDelegate implements CameraRecordingDelegate {
         const data = rebaser.rebase(held.data)
         stats.fragments++
         stats.bytes += data.length
-        dump?.write(data)
         yield { data, isLast }
 
         if (isLast) {
@@ -632,11 +604,8 @@ export class RingRecordingDelegate implements CameraRecordingDelegate {
       }
     } finally {
       logInfo(
-        `HomeKit Secure Video recording for ${this.camera.name} sent ${stats.fragments} fragments (${Math.round(stats.bytes / 1024)} KiB) in ${((Date.now() - start) / 1000).toFixed(1)}s${
-          dump ? `, saved to ${dump.path as string}` : ''
-        }`,
+        `HomeKit Secure Video recording for ${this.camera.name} sent ${stats.fragments} fragments (${Math.round(stats.bytes / 1024)} KiB) in ${((Date.now() - start) / 1000).toFixed(1)}s`,
       )
-      dump?.end()
       signal?.removeEventListener('abort', closeQueue)
       subscriptions.forEach((subscription) => subscription.unsubscribe())
       queue.close()

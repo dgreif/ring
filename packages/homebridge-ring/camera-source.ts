@@ -36,8 +36,12 @@ import {
   SrtpSession,
   SrtcpSession,
 } from 'werift'
-import type { StreamingSession } from 'ring-client-api/streaming/streaming-session'
 import path from 'node:path'
+import type { Service } from 'homebridge'
+import { captureSnapshot, StreamLease } from './live-stream.ts'
+import type { PersistentLiveStream } from './live-stream.ts'
+import type { RingRecordingDelegate } from './camera-recording.ts'
+import { getRecordingOptions } from './camera-recording.ts'
 
 const __dirname = new URL('.', import.meta.url).pathname,
   mediaDirectory = path.join(__dirname.replace(/\/lib\/?$/, ''), 'media'),
@@ -76,7 +80,7 @@ class StreamingSessionWrapper {
   public start
 
   constructor(
-    streamingSession: StreamingSession,
+    streamingSession: StreamLease,
     prepareStreamRequest: PrepareStreamRequest,
     ringCamera: RingCamera,
     start: number,
@@ -324,14 +328,34 @@ class StreamingSessionWrapper {
   }
 }
 
+export interface CameraSourceOptions {
+  /** Serve live view from this always-on call when it is open */
+  persistentStream?: PersistentLiveStream
+  /** Enables HomeKit Secure Video */
+  recordingDelegate?: RingRecordingDelegate
+  /** Motion sensor that triggers HomeKit Secure Video recordings */
+  motionService?: Service
+}
+
+// how long live view waits for the always-on call before starting its own
+const persistentStreamWaitMs = 3000,
+  // how long a snapshot taken from the open stream stays current
+  streamSnapshotLifetimeMs = 10000
+
 export class CameraSource implements CameraStreamingDelegate {
   public controller
   private sessions: { [sessionKey: string]: StreamingSessionWrapper } = {}
   private cachedSnapshot?: Buffer
+  // shown when no current snapshot can be loaded, instead of No Response
+  private lastGoodSnapshot?: Buffer
+  private lastStreamSnapshotAt = 0
   private ringCamera
+  private persistentStream
 
-  constructor(ringCamera: RingCamera) {
+  constructor(ringCamera: RingCamera, options: CameraSourceOptions = {}) {
     this.ringCamera = ringCamera
+    this.persistentStream = options.persistentStream
+    const { recordingDelegate, motionService } = options
     this.controller = new hap.CameraController({
       cameraStreamCount: 10,
       delegate: this,
@@ -373,7 +397,28 @@ export class CameraSource implements CameraStreamingDelegate {
           ],
         },
       },
+      ...(recordingDelegate
+        ? {
+            recording: {
+              options: getRecordingOptions(),
+              delegate: recordingDelegate,
+            },
+            sensors: { motion: motionService ?? true },
+          }
+        : {}),
     })
+  }
+
+  private async startLease() {
+    const sharedLease = await this.persistentStream?.lease(
+      persistentStreamWaitMs,
+    )
+    if (sharedLease) {
+      logInfo(`Using always-on stream for ${this.ringCamera.name}`)
+      return sharedLease
+    }
+
+    return new StreamLease(await this.ringCamera.startLiveCall(), true)
   }
 
   private previousLoadSnapshotPromise?: Promise<any>
@@ -405,23 +450,26 @@ export class CameraSource implements CameraStreamingDelegate {
       }`,
     )
 
-    try {
-      const previousSnapshot = this.cachedSnapshot,
-        newSnapshot = await this.ringCamera.getSnapshot({ uuid: imageUuid })
-      this.cachedSnapshot = newSnapshot
-
-      if (previousSnapshot !== newSnapshot) {
-        // Keep the snapshots in cache 2 minutes longer than their lifetime
-        // This allows users on LTE with wired camera to get snapshots each 60 second pull even though the cached snapshot is out of date
-        setTimeout(
-          () => {
-            if (this.cachedSnapshot === newSnapshot) {
-              this.cachedSnapshot = undefined
-            }
-          },
-          this.ringCamera.snapshotLifeTime + 2 * 60 * 1000,
+    const session = imageUuid ? undefined : this.persistentStream?.session
+    if (session) {
+      try {
+        this.cacheSnapshot(await captureSnapshot(session))
+        this.lastStreamSnapshotAt = Date.now()
+        logDebug(
+          `Snapshot taken from the open stream for ${
+            this.ringCamera.name
+          } (${getDurationSeconds(start)}s)`,
+        )
+        return
+      } catch (e: any) {
+        logDebug(
+          `Snapshot from the open stream failed for ${this.ringCamera.name}, asking Ring instead: ${e?.message}`,
         )
       }
+    }
+
+    try {
+      this.cacheSnapshot(await this.ringCamera.getSnapshot({ uuid: imageUuid }))
 
       logDebug(
         `Snapshot cached for ${this.ringCamera.name}${
@@ -447,6 +495,32 @@ export class CameraSource implements CameraStreamingDelegate {
     }
   }
 
+  private cacheSnapshot(newSnapshot: Buffer) {
+    const previousSnapshot = this.cachedSnapshot
+    this.cachedSnapshot = newSnapshot
+    this.lastGoodSnapshot = newSnapshot
+
+    if (previousSnapshot !== newSnapshot) {
+      // Keep the snapshots in cache 2 minutes longer than their lifetime
+      // This allows users on LTE with wired camera to get snapshots each 60 second pull even though the cached snapshot is out of date
+      setTimeout(
+        () => {
+          if (this.cachedSnapshot === newSnapshot) {
+            this.cachedSnapshot = undefined
+          }
+        },
+        this.ringCamera.snapshotLifeTime + 2 * 60 * 1000,
+      )
+    }
+  }
+
+  private get hasCurrentSnapshot() {
+    return (
+      this.ringCamera.hasSnapshotWithinLifetime ||
+      Date.now() - this.lastStreamSnapshotAt < streamSnapshotLifetimeMs
+    )
+  }
+
   private getCurrentSnapshot() {
     if (this.ringCamera.isOffline) {
       return readFileAsync(cameraOfflinePath)
@@ -462,12 +536,13 @@ export class CameraSource implements CameraStreamingDelegate {
       } for ${this.ringCamera.name}`,
     )
 
-    if (!this.ringCamera.hasSnapshotWithinLifetime) {
+    if (!this.hasCurrentSnapshot) {
       this.loadSnapshot().catch(logError)
     }
 
-    // may or may not have a snapshot cached
-    return this.cachedSnapshot
+    // may or may not have a snapshot cached. An old image is better than an
+    // error, which the Home app shows as No Response
+    return this.cachedSnapshot ?? this.lastGoodSnapshot
   }
 
   async handleSnapshotRequest(
@@ -500,7 +575,7 @@ export class CameraSource implements CameraStreamingDelegate {
     logInfo(`Preparing Live Stream for ${this.ringCamera.name}`)
 
     try {
-      const liveCall = await this.ringCamera.startLiveCall(),
+      const liveCall = await this.startLease(),
         session = new StreamingSessionWrapper(
           liveCall,
           request,

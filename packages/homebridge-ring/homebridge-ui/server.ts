@@ -13,6 +13,7 @@ import {
   isRunningInDocker,
   readPluginVersion,
 } from './support-info.ts'
+import { messageForTokenError } from './error-messages.ts'
 import { controlCenterDisplayName, getSystemId } from '../config.ts'
 
 interface LoginRequest {
@@ -96,13 +97,11 @@ class PluginUiServer extends HomebridgePluginUiServer {
 
       return { refreshToken: authResponse.refresh_token }
     } catch (e: any) {
-      if (e instanceof InvalidAuthResponseError) {
-        console.error(e)
-        throw new RequestError(e.message, e)
-      }
-
-      console.error('Incorrect 2fa Code')
-      throw new RequestError('Please check the code and try again', e)
+      console.error(e)
+      throw new RequestError(
+        messageForTokenError(e, e instanceof InvalidAuthResponseError),
+        e,
+      )
     }
   }
 }

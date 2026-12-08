@@ -56,7 +56,10 @@
       { ...config, refreshToken },
       ...otherConfigs,
     ])
-    homebridge.toast.success('Refresh Token Updated', 'Ring Login Successful')
+    homebridge.toast.success(
+      'Token added. Click Save at the bottom, then restart the Ring plugin.',
+      'Ring Login Successful',
+    )
     showStandardForm()
   }
 
@@ -66,7 +69,11 @@
     homebridge.showSchemaForm()
   }
 
-  function showLoginForm() {
+  async function showLoginForm() {
+    // Offer a Cancel button only when there is an existing token to go back to
+    const [existingConfig] = await homebridge.getPluginConfig()
+    const hasToken = Boolean(existingConfig?.refreshToken)
+
     // Hide the standard form
     newTokenButton?.style.setProperty('display', 'none')
     linkAccountHeader?.style.setProperty('display', 'block')
@@ -99,7 +106,10 @@
       },
       {},
       'Log In',
+      hasToken ? 'Cancel' : undefined,
     )
+
+    form.onCancel(() => showStandardForm())
 
     form.onSubmit(async ({ email, password }) => {
       homebridge.showSpinner()

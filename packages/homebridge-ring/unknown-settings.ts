@@ -8,6 +8,7 @@ const alwaysKnownKeys = [
   '_bridge',
   'externalPorts',
   'controlCenterDisplayName',
+  'plugin_map', // added by HOOBS
 ]
 
 function editDistance(a: string, b: string) {

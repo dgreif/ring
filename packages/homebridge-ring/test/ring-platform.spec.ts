@@ -173,6 +173,15 @@ describe('RingPlatform', () => {
     )
   }
 
+  it('logs a warning for a setting that is not in the schema', () => {
+    createPlatform({ hideDeviceId: ['1'], showPanicButtons: true })
+
+    expect(log.warn).toHaveBeenCalledWith(
+      'Not a Ring setting, ignored: hideDeviceId (did you mean hideDeviceIds?)',
+    )
+    expect(log.warn).toHaveBeenCalledTimes(1)
+  })
+
   it('warns instead of connecting when no refreshToken is configured', () => {
     createPlatform({ refreshToken: undefined })
     homebridge.emit('didFinishLaunching')

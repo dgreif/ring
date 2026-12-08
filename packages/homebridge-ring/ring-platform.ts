@@ -58,6 +58,7 @@ import { Thermostat } from './thermostat.ts'
 import { UnknownZWaveSwitchSwitch } from './unknown-zwave-switch.ts'
 import { Intercom } from './intercom.ts'
 import { Valve } from './valve.ts'
+import { findUnknownSettings, readSchemaKeys } from './unknown-settings.ts'
 
 const ignoreHiddenDeviceTypes: string[] = [
   RingDeviceType.RingNetAdapter,
@@ -219,6 +220,13 @@ export class RingPlatform implements DynamicPlatformPlugin {
     if (!config) {
       logInfo('No configuration found for platform Ring')
       return
+    }
+
+    const schemaKeys = readSchemaKeys()
+    if (schemaKeys) {
+      findUnknownSettings(config, schemaKeys).forEach((message) =>
+        log.warn(message),
+      )
     }
 
     config.cameraStatusPollingSeconds = config.cameraStatusPollingSeconds ?? 20

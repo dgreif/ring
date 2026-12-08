@@ -108,6 +108,21 @@ async function responseToError(response: Response) {
   return error
 }
 
+const retryDelayStartMs = 5000,
+  retryDelayMaxMs = 5 * 60 * 1000
+
+/**
+ * Wait before retrying a request that got no response. The wait doubles with
+ * each retry up to 5 minutes, and is spread by +/-20% so that requests which
+ * failed together do not all retry together. A fixed wait kept every failing
+ * request retrying every 5 seconds for as long as Ring was unreachable, which
+ * flooded DNS during an outage (#1919).
+ */
+export function getRetryDelay(retryCount: number, random = Math.random) {
+  const wait = Math.min(retryDelayStartMs * 2 ** retryCount, retryDelayMaxMs)
+  return Math.round(wait * (0.8 + 0.4 * random()))
+}
+
 async function requestWithRetry<T>(
   requestOptions: RequestOptions & { url: string; allowNoResponse?: boolean },
   retryCount = 0,
@@ -177,12 +192,13 @@ async function requestWithRetry<T>(
     return data
   } catch (e: any) {
     if (!e.response && !requestOptions.allowNoResponse) {
+      const retryDelay = getRetryDelay(retryCount)
       if (retryCount > 0) {
         let detailedError = `Error: ${e.message}`
         detailedError += e.cause?.message ? `, Cause: ${e.cause.message}` : ''
         detailedError += e.cause?.code ? `, Code: ${e.cause.code}` : ''
         logError(
-          `Retry #${retryCount} failed to reach Ring server at ${requestOptions.url}.  ${detailedError}.  Trying again in 5 seconds...`,
+          `Retry #${retryCount} failed to reach Ring server at ${requestOptions.url}.  ${detailedError}.  Trying again in ${Math.round(retryDelay / 1000)} seconds...`,
         )
         if (e.message.includes('NGHTTP2_ENHANCE_YOUR_CALM')) {
           logError(
@@ -192,7 +208,7 @@ async function requestWithRetry<T>(
         logDebug(e)
       }
 
-      await delay(5000)
+      await delay(retryDelay)
       return requestWithRetry(requestOptions, retryCount + 1)
     }
     throw e

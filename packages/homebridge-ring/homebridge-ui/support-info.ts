@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 
-const sensitiveKey = /email|password|pass|token|secret|pin|systemid|hardware|hid/i,
+const sensitiveKey =
+    /email|password|pass|token|secret|systemid|hardwareid|pincode|^pin$|^hid$/i,
   emailLike = /[^\s@]+@[^\s@]+\.[^\s@]+/,
   redacted = '[redacted]'
 

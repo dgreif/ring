@@ -354,7 +354,7 @@ export class Location extends Subscribed {
     data?: Record<string, unknown>,
   ) {
     const securityPanel = await this.getSecurityPanel()
-    securityPanel.sendCommand(commandType, data)
+    return securityPanel.sendCommand(commandType, data)
   }
 
   async setAlarmMode(alarmMode: AlarmMode, bypassSensorZids?: string[]) {

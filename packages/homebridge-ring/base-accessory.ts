@@ -94,7 +94,11 @@ export abstract class BaseAccessory<T extends { name: string }> {
       characteristic = service.getCharacteristic(characteristicType),
       onCachedValue = onValue.pipe(shareReplay(1))
 
+    let setRequestId = 0,
+      lastReported: U | undefined
+
     onCachedValue.subscribe((value) => {
+      lastReported = value
       characteristic.updateValue(value)
     })
 
@@ -124,9 +128,16 @@ export abstract class BaseAccessory<T extends { name: string }> {
           newValue: CharacteristicValue,
           callback: CharacteristicSetCallback,
         ) => {
-          Promise.resolve(setValue(newValue as U)).catch((e) => {
-            logError(e)
-          })
+          const requestId = ++setRequestId
+          Promise.resolve()
+            .then(() => setValue(newValue as U))
+            .catch((e) => {
+              logError(e)
+              // show what Ring last reported, unless a newer request exists
+              if (requestId === setRequestId && lastReported !== undefined) {
+                characteristic.updateValue(lastReported)
+              }
+            })
           callback()
         },
       )

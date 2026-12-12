@@ -107,6 +107,10 @@ describe('Location hub websocket', () => {
     expect(sent).toContain('DeviceInfoSet')
     expect(sent).toContain(BEAM_ASSET_UUID)
     expect(sent).not.toContain(BASE_ASSET_UUID)
+
+    const error = new Error('hub command failed')
+    vi.spyOn(beam, 'setInfo').mockRejectedValue(error)
+    await expect(beam.sendCommand('light-mode.set')).rejects.toBe(error)
   })
 
   it('applies live DataUpdate to existing RingDevice.onData', async () => {

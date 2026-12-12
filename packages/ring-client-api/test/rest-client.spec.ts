@@ -1,6 +1,10 @@
 import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
-import { InvalidAuthResponseError, RingRestClient } from '../rest-client.ts'
+import {
+  getRetryDelay,
+  InvalidAuthResponseError,
+  RingRestClient,
+} from '../rest-client.ts'
 import { clearTimeouts, getHardwareId, toBase64 } from '../util.ts'
 import * as util from '../util.ts'
 import { firstValueFrom } from 'rxjs'
@@ -556,5 +560,50 @@ describe('fetch', () => {
     })
 
     expect(response).toEqual([])
+  })
+})
+
+describe('retries without a response', () => {
+  it('doubles the wait with jitter capped at 60 seconds', () => {
+    const waits = [0, 1, 2, 3, 4, 5, 6, 10, 8000].map((retryCount) =>
+      getRetryDelay(retryCount, () => 0.5),
+    )
+    expect(waits).toEqual([
+      5000, 10000, 20000, 40000, 54000, 54000, 54000, 54000, 54000,
+    ])
+    expect(getRetryDelay(0, () => 0)).toBe(4000)
+    expect(getRetryDelay(0, () => 1)).toBe(6000)
+    expect(getRetryDelay(8000, () => 0)).toBe(48000)
+    expect(getRetryDelay(8000, () => 0.5)).toBe(54000)
+    expect(getRetryDelay(8000, () => 1)).toBe(60000)
+  })
+
+  it('recovers after network errors with a maximum wait of 60 seconds', async () => {
+    let attempts = 0
+    server.use(
+      http.get('https://api.ring.com/clients_api/unreachable', () => {
+        attempts++
+        return attempts <= 6 ? HttpResponse.error() : HttpResponse.json([])
+      }),
+    )
+    vi.spyOn(Math, 'random').mockReturnValue(1)
+    vi.spyOn(util, 'logError').mockImplementation(() => {})
+    vi.spyOn(util, 'logDebug').mockImplementation(() => {})
+    const delay = vi.spyOn(util, 'delay').mockResolvedValue(undefined)
+
+    try {
+      client = new RingRestClient({ refreshToken })
+      const response = await client.request({
+        url: 'https://api.ring.com/clients_api/unreachable',
+      })
+
+      expect(response).toEqual([])
+      expect(attempts).toBe(7)
+      expect(delay.mock.calls.map(([ms]) => ms)).toEqual([
+        6000, 12000, 24000, 48000, 60000, 60000,
+      ])
+    } finally {
+      vi.restoreAllMocks()
+    }
   })
 })

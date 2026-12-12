@@ -1,30 +1,36 @@
 {
   "name": "homebridge-ring",
   "displayName": "Ring",
-  "version": "14.3.0",
+  "version": "15.0.0-beta.0",
   "description": "Homebridge plugin for Ring doorbells, cameras, security alarm system and smart lighting",
   "type": "module",
   "main": "lib/index.js",
   "scripts": {
-    "build": "rm -rf lib && tsc && cp -r ./homebridge-ui/public ./lib/homebridge-ui/public/",
+    "build": "rm -rf lib && tsc && cp -r ./homebridge-ui/public ./lib/homebridge-ui/public/ && rm -rf ./lib/test",
     "lint": "eslint .",
+    "test": "vitest run",
     "dev": "bash ./dev-homebridge.sh",
-    "dev:run": "npm run dev"
+    "dev:run": "pnpm run dev"
   },
   "dependencies": {
     "@homebridge/camera-utils": "^3.0.0",
-    "@homebridge/plugin-ui-utils": "^2.2.4",
-    "ring-client-api": "14.3.0",
-    "werift": "0.23.0"
+    "@homebridge/plugin-ui-utils": "^2.3.1",
+    "ring-client-api": "workspace:*",
+    "rxjs": "^7.8.2",
+    "werift": "0.29.3"
   },
   "devDependencies": {
-    "eslint-config-shared": "*",
-    "homebridge": "2.0.2",
-    "tsconfig": "*",
-    "typescript": "6.0.3"
+    "@homebridge/hap-nodejs": "^2.3.1",
+    "eslint": "10.16.0",
+    "eslint-config-shared": "workspace:*",
+    "globals": "17.15.0",
+    "homebridge": "2.5.1",
+    "tsconfig": "workspace:*",
+    "typescript": "7.0.2",
+    "vitest": "^5.1.2"
   },
   "engines": {
-    "node": "^20 || ^22 || ^24 || ^26",
+    "node": "^22.19.0 || ^24 || ^26",
     "homebridge": ">=1.4.0 || ^2.0.0-beta.0"
   },
   "repository": {

@@ -1,8 +1,9 @@
 {
   "extends": "tsconfig/tsconfig.json",
   "compilerOptions": {
-    "outDir": "lib"
+    "outDir": "lib",
+    "lib": ["ES2024", "DOM"]
   },
   "include": ["**/*.ts"],
-  "exclude": ["lib"],
+  "exclude": ["lib", "node_modules"]
 }

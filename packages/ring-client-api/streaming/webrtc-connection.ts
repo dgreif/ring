@@ -206,6 +206,9 @@ export class WebrtcConnection extends Subscribed {
           sdpMLineIndex: message.body.mlineindex,
         })
         return
+      case 'ping':
+        this.sendSessionMessage('pong')
+        return
       case 'pong':
         return
       case 'notification': {
@@ -316,7 +319,7 @@ export class WebrtcConnection extends Subscribed {
         method: 'close',
       })
       this.ws.close()
-    } catch (_) {
+    } catch {
       // ignore any errors since we are stopping the call
     }
     this.hasEnded = true

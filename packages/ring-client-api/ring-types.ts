@@ -110,6 +110,7 @@ export const RingCameraKind = {
   cocoa_floodlight: 'cocoa_floodlight',
   cocoa_spotlight: 'cocoa_spotlight', // used for the Spotlight Cam Plus (potentially other Spotlight models)
   stickup_cam_mini: 'stickup_cam_mini',
+  stickup_cam_mini_v2: 'stickup_cam_mini_v2', // used for the Indoor Cam (2nd Gen)
   onvif_camera: 'onvif_camera',
 } as const
 // eslint-disable-next-line no-redeclare
@@ -150,16 +151,14 @@ export const RingCameraModel: { readonly [P in RingCameraKind]: string } = {
   cocoa_floodlight: 'Floodlight Cam Plus',
   cocoa_spotlight: 'Spotlight Cam Plus',
   stickup_cam_mini: 'Indoor Cam',
+  stickup_cam_mini_v2: 'Indoor Cam (2nd Gen)',
   onvif_camera: 'ONVIF Camera',
 }
 
 export type AlarmMode = 'all' | 'some' | 'none'
 export type ThermostatMode = 'heat' | 'cool' | 'off' | 'aux'
 export type MessageType =
-  | 'RoomGetList'
-  | 'SessionInfo'
-  | 'DeviceInfoDocGetList'
-  | 'DeviceInfoSet'
+  'RoomGetList' | 'SessionInfo' | 'DeviceInfoDocGetList' | 'DeviceInfoSet'
 export type MessageDataType =
   | 'RoomListV2Type'
   | 'SessionInfoType'
@@ -175,10 +174,7 @@ export interface SocketIoMessage {
 }
 
 export type AssetKind =
-  | 'base_station_v1'
-  | 'beams_bridge_v1'
-  | 'floodlight_v2'
-  | string
+  'base_station_v1' | 'beams_bridge_v1' | 'floodlight_v2' | string
 
 export interface AssetSession {
   assetUuid: string
@@ -884,14 +880,7 @@ export interface CameraDeviceSettingsData {
 }
 
 type HealthCategory =
-  | 'very_poor'
-  | 'poor'
-  | 'good'
-  | 'very_good'
-  | 'unknown'
-  | 'NA'
-  | string
-  | null
+  'very_poor' | 'poor' | 'good' | 'very_good' | 'unknown' | 'NA' | string | null
 
 export interface ChimeHealth {
   id: number

@@ -1,17 +1,17 @@
 /* eslint-disable no-console */
 import { RingRestClient } from './rest-client.ts'
-import { requestInput } from './util.ts'
+import { requestHiddenInput, requestInput } from './util.ts'
 import type { AuthTokenResponse } from './ring-types.ts'
 
 export async function acquireRefreshToken() {
   const email = await requestInput('Email: '),
-    password = await requestInput('Password: '),
+    password = await requestHiddenInput('Password: '),
     restClient = new RingRestClient({ email, password }),
     getAuthWith2fa = async (): Promise<any> => {
       const code = await requestInput('2fa Code: ')
       try {
         return await restClient.getAuth(code)
-      } catch (_) {
+      } catch {
         console.log('Incorrect 2fa code. Please try again.')
         return getAuthWith2fa()
       }

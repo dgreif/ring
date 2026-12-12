@@ -1,6 +1,7 @@
 import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
 import { InvalidAuthResponseError, RingRestClient } from '../rest-client.ts'
+import { RingApi } from '../api.ts'
 import { clearTimeouts, getHardwareId, toBase64 } from '../util.ts'
 import * as util from '../util.ts'
 import { firstValueFrom } from 'rxjs'
@@ -472,6 +473,44 @@ describe('getAuth', () => {
       oldRefreshToken: refreshToken,
       newRefreshToken: await wrapRefreshToken(secondRefreshToken),
     })
+  })
+
+  it('still emits a genuine OAuth rotation that finishes after disconnect', async () => {
+    let finishAuth!: () => void, authStarted!: () => void
+    const started = new Promise<void>((resolve) => {
+        authStarted = resolve
+      }),
+      pendingAuth = new Promise<void>((resolve) => {
+        finishAuth = resolve
+      }),
+      api = new RingApi({ refreshToken }),
+      updates: unknown[] = []
+    client = api.restClient
+    api.onRefreshTokenUpdated.subscribe((update) => updates.push(update))
+    server.use(
+      http.post('https://oauth.ring.com/oauth/token', async () => {
+        authStarted()
+        await pendingAuth
+        return HttpResponse.json({
+          access_token: accessToken,
+          expires_in: 3600,
+          refresh_token: secondRefreshToken,
+        })
+      }),
+    )
+
+    const auth = client.getCurrentAuth()
+    await started
+    api.disconnect()
+    finishAuth()
+    await auth
+
+    expect(updates).toEqual([
+      {
+        oldRefreshToken: refreshToken,
+        newRefreshToken: await wrapRefreshToken(secondRefreshToken),
+      },
+    ])
   })
 
   it.each([

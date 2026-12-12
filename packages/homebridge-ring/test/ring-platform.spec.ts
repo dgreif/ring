@@ -405,6 +405,28 @@ describe('RingPlatform', () => {
     )
   })
 
+  it('persists an in-flight OAuth rotation that completes after shutdown', async () => {
+    const locationsResult = deferred<ReturnType<typeof fakeLocation>[]>(),
+      platform = createPlatform()
+    getLocations.mockReturnValue(locationsResult.promise as any)
+
+    homebridge.emit('didFinishLaunching')
+    const ringApi = getLocations.mock.contexts[0] as RingApi
+    homebridge.emit('shutdown')
+    ringApi.restClient.onRefreshTokenUpdated.next({
+      oldRefreshToken: 'old-token',
+      newRefreshToken: 'rotated-token',
+    })
+    locationsResult.resolve([])
+    await new Promise((resolve) => setImmediate(resolve))
+
+    expect(platform.config.refreshToken).toBe('rotated-token')
+    expect(readFileSync(configPath, 'utf8')).toBe(
+      '{"refreshToken":"rotated-token"}',
+    )
+    expect(homebridge.registerPlatformAccessories).not.toHaveBeenCalled()
+  })
+
   it('persists rotated tokens before discovery fails and retries with the new token', async () => {
     vi.useFakeTimers()
     const platform = createPlatform()

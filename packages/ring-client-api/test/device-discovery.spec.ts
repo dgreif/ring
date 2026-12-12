@@ -35,8 +35,10 @@ describe('RingApi device discovery from location endpoints', () => {
     ;(api as any).restClient = restClient
   })
 
-  afterEach(() => {
+  afterEach(async () => {
     api.disconnect()
+    await new Promise((resolve) => setImmediate(resolve))
+    vi.restoreAllMocks()
   })
 
   it('builds locations with cameras, chimes, and intercoms from ring_devices', async () => {
@@ -181,5 +183,92 @@ describe('RingApi device discovery from location endpoints', () => {
 
     await expect(locationsPromise).resolves.toEqual([])
     expect(connect).not.toHaveBeenCalled()
+  })
+
+  it('ignores late push credentials and prevents a socket after disconnect during registration', async () => {
+    let finishRegistration!: () => void,
+      emitCredentials!: Parameters<PushReceiver['onCredentialsChanged']>[0]
+    const registration = new Promise<void>((resolve) => {
+        finishRegistration = resolve
+      }),
+      credentials = {
+        fcm: {
+          token: 'new-fcm-token',
+          installation: {
+            token: 'installation',
+            createdAt: 0,
+            expiresIn: 100,
+            refreshToken: 'refresh',
+            fid: 'fid',
+          },
+        },
+        gcm: {
+          androidId: 'id',
+          securityToken: 'security',
+          appId: 'app',
+          token: 'gcm',
+        },
+        keys: { privateKey: 'private', publicKey: 'public', authSecret: 'key' },
+        config: { projectId: 'project', vapidKey: 'vapid', bundleId: 'ring' },
+      },
+      socketOpened = vi.fn()
+
+    vi.spyOn(PushReceiver.prototype, 'onCredentialsChanged').mockImplementation(
+      (callback) => {
+        emitCredentials = callback
+        return () => {}
+      },
+    )
+    vi.spyOn(PushReceiver.prototype, 'registerIfNeeded').mockImplementation(
+      async () => {
+        await registration
+        emitCredentials({ newCredentials: credentials })
+        return credentials
+      },
+    )
+    vi.spyOn(PushReceiver.prototype, 'connect').mockImplementation(
+      async function (this: PushReceiver) {
+        await this.registerIfNeeded()
+        socketOpened()
+        await new Promise<void>(() => {})
+      },
+    )
+
+    await api.getLocations()
+    api.disconnect()
+    finishRegistration()
+    await new Promise((resolve) => setImmediate(resolve))
+
+    expect(restClient._internalOnly_pushNotificationCredentials).toBeUndefined()
+    expect(
+      restClient.request.mock.calls.some(
+        ([options]: [{ url: string }]) => options.url === clientApi('device'),
+      ),
+    ).toBe(false)
+    expect(socketOpened).not.toHaveBeenCalled()
+  })
+
+  it('destroys a socket opened just after registration completes during shutdown', async () => {
+    let socketOpen = false
+    const destroy = vi
+      .spyOn(PushReceiver.prototype, 'destroy')
+      .mockImplementation(() => {
+        socketOpen = false
+      })
+
+    vi.spyOn(PushReceiver.prototype, 'connect').mockImplementation(
+      async function (this: PushReceiver) {
+        await this.registerIfNeeded()
+        api.disconnect()
+        socketOpen = true
+        await new Promise<void>(() => {})
+      },
+    )
+
+    await api.getLocations()
+    await new Promise((resolve) => setImmediate(resolve))
+
+    expect(destroy).toHaveBeenCalledTimes(2)
+    expect(socketOpen).toBe(false)
   })
 })

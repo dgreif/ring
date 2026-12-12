@@ -58,6 +58,8 @@ function destroyPushReceiver(pushReceiver: PushReceiver) {
   receiver.destroy()
 }
 
+class PushRegistrationCancelled extends Error {}
+
 export class RingApi extends Subscribed {
   public readonly restClient
   public readonly onRefreshTokenUpdated
@@ -265,7 +267,27 @@ export class RingApi extends Subscribed {
       sendToDevice = (id: number, notification: PushNotification) => {
         devicesById[id]?.processPushNotification(notification)
       },
-      onPushNotificationToken = new Subject<string>()
+      onPushNotificationToken = new Subject<string>(),
+      registerIfNeeded = pushReceiver.registerIfNeeded.bind(pushReceiver)
+
+    // connect() awaits this public method before opening its socket. Guard the
+    // registration boundary because destroy() cannot cancel an in-flight one.
+    pushReceiver.registerIfNeeded = async () => {
+      try {
+        const registeredCredentials = await registerIfNeeded()
+        if (this.disconnected) {
+          throw new PushRegistrationCancelled()
+        }
+        return registeredCredentials
+      } finally {
+        // Cover disconnect between registration settling and connect resuming.
+        setImmediate(() => {
+          if (this.disconnected) {
+            destroyPushReceiver(pushReceiver)
+          }
+        })
+      }
+    }
 
     for (const camera of cameras) {
       devicesById[camera.id] = camera
@@ -275,6 +297,10 @@ export class RingApi extends Subscribed {
     }
 
     pushReceiver.onCredentialsChanged(({ newCredentials }) => {
+      if (this.disconnected) {
+        return
+      }
+
       // Store the new credentials in the rest client so that it can be used for subsequent restarts
       this.restClient._internalOnly_pushNotificationCredentials = newCredentials
 
@@ -326,8 +352,10 @@ export class RingApi extends Subscribed {
     try {
       await pushReceiver.connect()
     } catch (e) {
-      logError('Failed to connect push notification receiver')
-      logError(e)
+      if (!(e instanceof PushRegistrationCancelled)) {
+        logError('Failed to connect push notification receiver')
+        logError(e)
+      }
     }
 
     if (this.disconnected) {

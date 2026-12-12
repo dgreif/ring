@@ -603,7 +603,7 @@ export class RingApi extends Subscribed {
 
     if (!preserveRestClient) {
       this.restClient.close()
+      clearTimeouts()
     }
-    clearTimeouts()
   }
 }

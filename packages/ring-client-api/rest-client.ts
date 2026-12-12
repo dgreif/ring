@@ -15,7 +15,6 @@ import type {
 } from './ring-types.ts'
 import { ReplaySubject } from 'rxjs'
 import assert from 'assert'
-import { setTimeout as delayWithSignal } from 'node:timers/promises'
 import type { Credentials } from '@eneris/push-receiver/dist/types.d.js'
 // Import fetch from the same undici package as Agent. Node's global fetch is
 // backed by a bundled undici that can be a different major than the npm
@@ -86,8 +85,6 @@ export class InvalidAuthResponseError extends Error {
   name = 'InvalidAuthResponseError'
 }
 
-class NetworkRetriesExhaustedError extends Error {}
-
 async function responseToError(response: Response) {
   const error = new Error() as ResponseError
   error.response = {
@@ -112,8 +109,7 @@ async function responseToError(response: Response) {
 }
 
 const retryDelayStartMs = 5000,
-  retryDelayMaxMs = 60 * 1000,
-  maxAuthNetworkRetries = 2
+  retryDelayMaxMs = 60 * 1000
 
 /**
  * Wait before retrying a request that got no response. The wait doubles with
@@ -131,7 +127,7 @@ export function getRetryDelay(retryCount: number, random = Math.random) {
 async function requestWithRetry<T>(
   requestOptions: RequestOptions & { url: string; allowNoResponse?: boolean },
   retryCount = 0,
-  retryOptions?: { maxRetries: number; signal: AbortSignal },
+  retryOptions?: { signal: AbortSignal },
 ): Promise<T & ExtendedResponse> {
   try {
     if (requestOptions.json || requestOptions.responseType === 'json') {
@@ -199,19 +195,7 @@ async function requestWithRetry<T>(
   } catch (e: any) {
     if (
       !e.response &&
-      retryOptions &&
-      retryCount >= retryOptions.maxRetries &&
-      !retryOptions.signal.aborted
-    ) {
-      throw new NetworkRetriesExhaustedError(
-        `Ring did not respond after ${retryCount + 1} attempts`,
-        { cause: e },
-      )
-    }
-    if (
-      !e.response &&
       !requestOptions.allowNoResponse &&
-      (!retryOptions || retryCount < retryOptions.maxRetries) &&
       !retryOptions?.signal.aborted
     ) {
       const retryDelay = getRetryDelay(retryCount)
@@ -231,8 +215,20 @@ async function requestWithRetry<T>(
       }
 
       if (retryOptions) {
-        await delayWithSignal(retryDelay, undefined, {
-          signal: retryOptions.signal,
+        await new Promise<void>((resolve, reject) => {
+          const timeout: { value?: ReturnType<typeof setTimeout> } = {},
+            onAbort = () => {
+              if (timeout.value) {
+                clearTimeout(timeout.value)
+              }
+              retryOptions.signal.removeEventListener('abort', onAbort)
+              reject(retryOptions.signal.reason)
+            }
+          timeout.value = setTimeout(() => {
+            retryOptions.signal.removeEventListener('abort', onAbort)
+            resolve()
+          }, retryDelay)
+          retryOptions.signal.addEventListener('abort', onAbort, { once: true })
         })
       } else {
         await delay(retryDelay)
@@ -408,10 +404,7 @@ export class RingRestClient {
           },
           0,
           grantData.refresh_token
-            ? {
-                maxRetries: maxAuthNetworkRetries,
-                signal: this.authRetryController.signal,
-              }
+            ? { signal: this.authRetryController.signal }
             : undefined,
         ),
         oldRefreshToken = this.refreshToken,
@@ -465,13 +458,9 @@ export class RingRestClient {
           return this.getAuth()
         }
 
-        const status = response?.status ? ` (HTTP ${response.status})` : '',
-          detail =
-            requestError instanceof NetworkRetriesExhaustedError
-              ? ` ${requestError.message}. Retry manually after checking the connection.`
-              : ''
+        const status = response?.status ? ` (HTTP ${response.status})` : ''
         throw new Error(
-          `Failed to refresh Ring access token${status}. The existing refresh token has been kept.${detail}`,
+          `Failed to refresh Ring access token${status}. The existing refresh token has been kept.`,
           { cause: requestError },
         )
       }

@@ -109,18 +109,19 @@ async function responseToError(response: Response) {
 }
 
 const retryDelayStartMs = 5000,
-  retryDelayMaxMs = 60 * 1000
+  retryDelayMaxMs = 5 * 60 * 1000
 
 /**
  * Wait before retrying a request that got no response. The wait doubles with
- * each retry up to 60 seconds including jitter, and is spread by +/-20% so
- * that requests which failed together do not all retry together. A fixed wait
- * kept every failing request retrying every 5 seconds for as long as Ring was
- * unreachable, which flooded DNS during an outage (#1919).
+ * each retry up to five minutes including jitter. Jitter spreads retries over
+ * +/-20% of the base wait, limited to five minutes, so requests that failed
+ * together do not all retry together.
  */
 export function getRetryDelay(retryCount: number, random = Math.random) {
-  const wait = Math.min(retryDelayStartMs * 2 ** retryCount, retryDelayMaxMs)
-  return Math.min(Math.round(wait * (0.8 + 0.4 * random())), retryDelayMaxMs)
+  const wait = Math.min(retryDelayStartMs * 2 ** retryCount, retryDelayMaxMs),
+    minWait = wait * 0.8,
+    maxWait = Math.min(wait * 1.2, retryDelayMaxMs)
+  return Math.round(minWait + (maxWait - minWait) * random())
 }
 
 async function requestWithRetry<T>(

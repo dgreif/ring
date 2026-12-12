@@ -564,25 +564,26 @@ describe('fetch', () => {
 })
 
 describe('retries without a response', () => {
-  it('doubles the wait up to 60 seconds including 20% jitter', () => {
+  it('doubles the wait with jitter capped at five minutes', () => {
     const waits = [0, 1, 2, 3, 4, 5, 6, 10, 8000].map((retryCount) =>
       getRetryDelay(retryCount, () => 0.5),
     )
     expect(waits).toEqual([
-      5000, 10000, 20000, 40000, 60000, 60000, 60000, 60000, 60000,
+      5000, 10000, 20000, 40000, 80000, 160000, 270000, 270000, 270000,
     ])
     expect(getRetryDelay(0, () => 0)).toBe(4000)
     expect(getRetryDelay(0, () => 1)).toBe(6000)
-    expect(getRetryDelay(8000, () => 0)).toBe(48000)
-    expect(getRetryDelay(8000, () => 1)).toBe(60000)
+    expect(getRetryDelay(8000, () => 0)).toBe(240000)
+    expect(getRetryDelay(8000, () => 0.5)).toBe(270000)
+    expect(getRetryDelay(8000, () => 1)).toBe(300000)
   })
 
-  it('recovers after network errors with a maximum wait of 60 seconds', async () => {
+  it('recovers after network errors with a maximum wait of five minutes', async () => {
     let attempts = 0
     server.use(
       http.get('https://api.ring.com/clients_api/unreachable', () => {
         attempts++
-        return attempts <= 5 ? HttpResponse.error() : HttpResponse.json([])
+        return attempts <= 7 ? HttpResponse.error() : HttpResponse.json([])
       }),
     )
     vi.spyOn(Math, 'random').mockReturnValue(1)
@@ -597,9 +598,9 @@ describe('retries without a response', () => {
       })
 
       expect(response).toEqual([])
-      expect(attempts).toBe(6)
+      expect(attempts).toBe(8)
       expect(delay.mock.calls.map(([ms]) => ms)).toEqual([
-        6000, 12000, 24000, 48000, 60000,
+        6000, 12000, 24000, 48000, 96000, 192000, 300000,
       ])
     } finally {
       vi.restoreAllMocks()

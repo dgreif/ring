@@ -475,7 +475,7 @@ export class RingApi extends Subscribed {
           await this.restClient.request<{
             devices?: SharedDeviceData[]
             device_operation_sets?: Record<string, Record<string, unknown>>
-          }>({ url: deviceInfoApi('devices') }),
+          }>({ url: deviceInfoApi('devices'), retryOnFailure: false }),
         sharedDevices = (devices || []).filter(
           (device) => !knownIds.has(device.id) && device.owned !== true,
         ),
@@ -490,13 +490,15 @@ export class RingApi extends Subscribed {
         })
       }
 
-      this.hasSharedDevices = sharedDevices.length > 0
+      if (sharedDevices.length) {
+        this.hasSharedDevices = true
+      } else if (this.hasSharedDevices === undefined) {
+        this.hasSharedDevices = false
+      }
       return { devices: sharedDevices, access }
     } catch (e) {
-      // rest-client already logged the failure.  Keep polling for shared
-      // devices that were found before, but don't retry on every poll for
-      // accounts that never had any.
-      this.hasSharedDevices ??= false
+      // rest-client already logged the failure.  Keep polling after a
+      // transient error so shared devices can still be discovered later.
       logDebug('Failed to fetch devices from device_info/v3')
       logDebug(e)
       return noSharedDevices
@@ -513,7 +515,7 @@ export class RingApi extends Subscribed {
     try {
       const { user_locations: locations } = await this.restClient.request<{
         user_locations?: UserLocation[]
-      }>({ url: locationInfoApi('locations') })
+      }>({ url: locationInfoApi('locations'), retryOnFailure: false })
 
       return (locations || []).filter((l) => !knownIds.has(l.location_id))
     } catch (e) {

@@ -31,6 +31,7 @@ interface RequestOptions extends Omit<RequestInit, 'dispatcher'> {
   timeout?: number
   json?: object
   dispatcher?: Agent
+  retryOnFailure?: boolean
 }
 
 const fetchAgent = new Agent({
@@ -151,6 +152,7 @@ async function requestWithRetry<T>(
       ...requestOptions,
       dispatcher: fetchAgent,
     }
+    delete options.retryOnFailure
 
     // If a timeout is provided, create an AbortSignal for it
     if (options.timeout && !options.signal) {
@@ -196,7 +198,11 @@ async function requestWithRetry<T>(
     }
     return data
   } catch (e: any) {
-    if (!e.response && !requestOptions.allowNoResponse) {
+    if (
+      !e.response &&
+      !requestOptions.allowNoResponse &&
+      requestOptions.retryOnFailure !== false
+    ) {
       if (retryCount > 0) {
         let detailedError = `Error: ${e.message}`
         detailedError += e.cause?.message ? `, Cause: ${e.cause.message}` : ''
@@ -570,7 +576,7 @@ export class RingRestClient {
         return this.request(options)
       }
 
-      if (response.status === 504) {
+      if (response.status === 504 && options.retryOnFailure !== false) {
         // Gateway Timeout.  These should be recoverable, but wait a few seconds just to be on the safe side
         await delay(5000)
         return this.request(options)

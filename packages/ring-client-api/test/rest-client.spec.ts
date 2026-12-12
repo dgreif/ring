@@ -444,4 +444,24 @@ describe('fetch', () => {
 
     expect(response).toEqual([])
   })
+
+  it('should not retry optional discovery requests after a 504', async () => {
+    let requestCount = 0
+    server.use(
+      http.get('https://api.ring.com/location_info/v3/locations', () => {
+        requestCount++
+        return HttpResponse.json({}, { status: 504 })
+      }),
+    )
+    client = new RingRestClient({ refreshToken })
+
+    await expect(
+      client.request({
+        url: 'https://api.ring.com/location_info/v3/locations',
+        retryOnFailure: false,
+      }),
+    ).rejects.toThrow()
+
+    expect(requestCount).toBe(1)
+  })
 })

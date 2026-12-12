@@ -402,146 +402,153 @@ export class RingPlatform implements DynamicPlatformPlugin {
       logInfo(`  locationId: ${location.id} - ${location.name}`)
     })
 
-    await Promise.all(
+    const discoveredLocations = await Promise.all(
       locations.map(async (location) => {
         if (!this.isConnectionActive(ringApi)) {
-          return
+          return undefined
         }
         const devices = await location.getDevices()
         if (!this.isConnectionActive(ringApi)) {
-          return
+          return undefined
         }
-
-        const { cameras, chimes, intercoms } = location,
-          allDevices = [...devices, ...cameras, ...chimes, ...intercoms],
-          securityPanel = devices.find(
-            (x) => x.deviceType === RingDeviceType.SecurityPanel,
-          ),
-          debugPrefix = debug ? 'TEST ' : '',
-          hapDevices = allDevices.map((device) => {
-            const isCamera = device instanceof RingCamera,
-              cameraIdDifferentiator = isCamera ? 'camera' : '', // this forces bridged cameras from old version of the plugin to be seen as "stale"
-              AccessoryClass = (
-                device instanceof RingCamera
-                  ? Camera
-                  : device instanceof RingChime
-                    ? Chime
-                    : device instanceof RingIntercom
-                      ? Intercom
-                      : getAccessoryClass(device)
-              ) as (new (...args: any[]) => BaseAccessory<any>) | null
-
-            return {
-              deviceType: device.deviceType as string,
-              device: device as any,
-              isCamera,
-              id: device.id.toString() + cameraIdDifferentiator,
-              name: device.name,
-              AccessoryClass,
-            }
-          }),
-          hideDeviceIds = config.hideDeviceIds || [],
-          onlyDeviceTypes = config.onlyDeviceTypes?.length
-            ? config.onlyDeviceTypes
-            : undefined
-
-        if (config.showPanicButtons && securityPanel) {
-          hapDevices.push({
-            deviceType: securityPanel.deviceType,
-            device: securityPanel,
-            isCamera: false,
-            id: securityPanel.id.toString() + 'panic',
-            name: 'Panic Buttons',
-            AccessoryClass: PanicButtons,
-          })
-        }
-
         const supportsLocationModes =
           config.locationModePollingSeconds &&
           (await location.supportsLocationModeSwitching())
-        if (!this.isConnectionActive(ringApi)) {
-          return
-        }
-
-        if (supportsLocationModes) {
-          hapDevices.push({
-            deviceType: 'location.mode',
-            device: location,
-            isCamera: false,
-            id: location.id + 'mode',
-            name: location.name + ' Mode',
-            AccessoryClass: LocationModeSwitch,
-          })
-        }
-
-        logInfo(
-          `Configuring ${cameras.length} cameras and ${hapDevices.length} devices for location "${location.name}" - locationId: ${location.id}`,
-        )
-        hapDevices.forEach(
-          ({ deviceType, device, isCamera, id, name, AccessoryClass }) => {
-            const uuid = hap.uuid.generate(debugPrefix + id),
-              displayName = debugPrefix + name
-
-            if (
-              !AccessoryClass ||
-              (config.hideLightGroups &&
-                deviceType === RingDeviceType.BeamsLightGroupSwitch) ||
-              hideDeviceIds.includes(uuid) ||
-              (onlyDeviceTypes && !onlyDeviceTypes.includes(deviceType))
-            ) {
-              if (!ignoreHiddenDeviceTypes.includes(deviceType)) {
-                logInfo(`Hidden accessory ${uuid} ${deviceType} ${displayName}`)
-              }
-              return
-            }
-
-            if (isCamera && accessoryCache[uuid]) {
-              // Camera was previously bridged.  Remove it from the platform so that it can be added as an external accessory
-              this.log.warn(
-                `Camera ${displayName} was previously bridged. You will need to manually pair it as a new accessory.`,
-              )
-              previouslyBridgedCameras.push(accessoryCache[uuid])
-              delete accessoryCache[uuid]
-            }
-
-            const createHomebridgeAccessory = () => {
-                const accessory = new api.platformAccessory(
-                  displayName,
-                  uuid,
-                  isCamera
-                    ? hap.Categories.CAMERA
-                    : hap.Categories.SECURITY_SYSTEM,
-                )
-
-                if (isCamera) {
-                  logInfo(
-                    `Configured camera ${uuid} ${deviceType} ${displayName}`,
-                  )
-                  externalAccessories.push(accessory)
-                } else {
-                  logInfo(
-                    `Adding new accessory ${uuid} ${deviceType} ${displayName}`,
-                  )
-                  platformAccessories.push(accessory)
-                }
-
-                return accessory
-              },
-              homebridgeAccessory =
-                accessoryCache[uuid] || createHomebridgeAccessory(),
-              accessory = new AccessoryClass(
-                device as any,
-                homebridgeAccessory,
-                config,
-              )
-            accessory.initBase()
-
-            accessoryCache[uuid] = homebridgeAccessory
-            activeAccessoryIds.push(uuid)
-          },
-        )
+        return { location, devices, supportsLocationModes }
       }),
     )
+
+    if (!this.isConnectionActive(ringApi)) {
+      return
+    }
+
+    discoveredLocations.forEach((discovered) => {
+      if (!discovered) {
+        return
+      }
+      const { location, devices, supportsLocationModes } = discovered,
+        { cameras, chimes, intercoms } = location,
+        allDevices = [...devices, ...cameras, ...chimes, ...intercoms],
+        securityPanel = devices.find(
+          (x) => x.deviceType === RingDeviceType.SecurityPanel,
+        ),
+        debugPrefix = debug ? 'TEST ' : '',
+        hapDevices = allDevices.map((device) => {
+          const isCamera = device instanceof RingCamera,
+            cameraIdDifferentiator = isCamera ? 'camera' : '', // this forces bridged cameras from old version of the plugin to be seen as "stale"
+            AccessoryClass = (
+              device instanceof RingCamera
+                ? Camera
+                : device instanceof RingChime
+                  ? Chime
+                  : device instanceof RingIntercom
+                    ? Intercom
+                    : getAccessoryClass(device)
+            ) as (new (...args: any[]) => BaseAccessory<any>) | null
+
+          return {
+            deviceType: device.deviceType as string,
+            device: device as any,
+            isCamera,
+            id: device.id.toString() + cameraIdDifferentiator,
+            name: device.name,
+            AccessoryClass,
+          }
+        }),
+        hideDeviceIds = config.hideDeviceIds || [],
+        onlyDeviceTypes = config.onlyDeviceTypes?.length
+          ? config.onlyDeviceTypes
+          : undefined
+
+      if (config.showPanicButtons && securityPanel) {
+        hapDevices.push({
+          deviceType: securityPanel.deviceType,
+          device: securityPanel,
+          isCamera: false,
+          id: securityPanel.id.toString() + 'panic',
+          name: 'Panic Buttons',
+          AccessoryClass: PanicButtons,
+        })
+      }
+
+      if (supportsLocationModes) {
+        hapDevices.push({
+          deviceType: 'location.mode',
+          device: location,
+          isCamera: false,
+          id: location.id + 'mode',
+          name: location.name + ' Mode',
+          AccessoryClass: LocationModeSwitch,
+        })
+      }
+
+      logInfo(
+        `Configuring ${cameras.length} cameras and ${hapDevices.length} devices for location "${location.name}" - locationId: ${location.id}`,
+      )
+      hapDevices.forEach(
+        ({ deviceType, device, isCamera, id, name, AccessoryClass }) => {
+          const uuid = hap.uuid.generate(debugPrefix + id),
+            displayName = debugPrefix + name
+
+          if (
+            !AccessoryClass ||
+            (config.hideLightGroups &&
+              deviceType === RingDeviceType.BeamsLightGroupSwitch) ||
+            hideDeviceIds.includes(uuid) ||
+            (onlyDeviceTypes && !onlyDeviceTypes.includes(deviceType))
+          ) {
+            if (!ignoreHiddenDeviceTypes.includes(deviceType)) {
+              logInfo(`Hidden accessory ${uuid} ${deviceType} ${displayName}`)
+            }
+            return
+          }
+
+          if (isCamera && accessoryCache[uuid]) {
+            // Camera was previously bridged.  Remove it from the platform so that it can be added as an external accessory
+            this.log.warn(
+              `Camera ${displayName} was previously bridged. You will need to manually pair it as a new accessory.`,
+            )
+            previouslyBridgedCameras.push(accessoryCache[uuid])
+            delete accessoryCache[uuid]
+          }
+
+          const createHomebridgeAccessory = () => {
+              const accessory = new api.platformAccessory(
+                displayName,
+                uuid,
+                isCamera
+                  ? hap.Categories.CAMERA
+                  : hap.Categories.SECURITY_SYSTEM,
+              )
+
+              if (isCamera) {
+                logInfo(
+                  `Configured camera ${uuid} ${deviceType} ${displayName}`,
+                )
+                externalAccessories.push(accessory)
+              } else {
+                logInfo(
+                  `Adding new accessory ${uuid} ${deviceType} ${displayName}`,
+                )
+                platformAccessories.push(accessory)
+              }
+
+              return accessory
+            },
+            homebridgeAccessory =
+              accessoryCache[uuid] || createHomebridgeAccessory(),
+            accessory = new AccessoryClass(
+              device as any,
+              homebridgeAccessory,
+              config,
+            )
+          accessory.initBase()
+
+          accessoryCache[uuid] = homebridgeAccessory
+          activeAccessoryIds.push(uuid)
+        },
+      )
+    })
 
     if (!this.isConnectionActive(ringApi)) {
       return

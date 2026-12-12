@@ -308,6 +308,80 @@ describe('RingPlatform', () => {
     homebridge.emit('shutdown')
   })
 
+  it.each(['devices', 'modes'] as const)(
+    'does not attach stale handlers when another location fails during %s discovery',
+    async (failurePhase) => {
+      const firstDevice = outlet(),
+        retryDevice = outlet(),
+        locationOne = fakeLocation([firstDevice]),
+        locationTwo = fakeLocation([]),
+        devicesResult = Promise.withResolvers<RingDevice[]>(),
+        modesResult = Promise.withResolvers<boolean>(),
+        cached = createPlatformAccessory('Lamp', 'outlet'),
+        service = cached.addService(hap.Service.Outlet, 'Lamp'),
+        characteristic = service.getCharacteristic(hap.Characteristic.On),
+        platform = createPlatform()
+      platform.configureAccessory(cached)
+      locationOne.getDevices
+        .mockResolvedValueOnce([firstDevice])
+        .mockResolvedValueOnce([retryDevice])
+      if (failurePhase === 'devices') {
+        locationTwo.getDevices
+          .mockImplementationOnce(() => devicesResult.promise)
+          .mockResolvedValueOnce([])
+      } else {
+        locationTwo.supportsLocationModeSwitching
+          .mockReturnValueOnce(modesResult.promise)
+          .mockResolvedValueOnce(false)
+      }
+      locations = [locationOne, locationTwo]
+
+      const firstAttempt = platform.connectToApi()
+      await new Promise((resolve) => setImmediate(resolve))
+      if (failurePhase === 'devices') {
+        devicesResult.reject(transientHttpError())
+      } else {
+        modesResult.reject(transientHttpError())
+      }
+      await expect(firstAttempt).rejects.toThrow('Ring request failed')
+      expect(characteristic.listenerCount('set')).toBe(0)
+      expect(firstDevice.onData.observers).toHaveLength(0)
+
+      await platform.connectToApi()
+      expect(characteristic.listenerCount('set')).toBe(1)
+      await characteristic.setValue(true)
+      expect(firstDevice.setInfo).not.toHaveBeenCalled()
+      expect(retryDevice.setInfo).toHaveBeenCalledTimes(1)
+      expect(homebridge.registerPlatformAccessories).not.toHaveBeenCalled()
+      homebridge.emit('shutdown')
+    },
+  )
+
+  it('does not initialize cached accessories when mode discovery finishes after shutdown', async () => {
+    const device = outlet(),
+      location = fakeLocation([device]),
+      modesResult = Promise.withResolvers<boolean>(),
+      cached = createPlatformAccessory('Lamp', 'outlet'),
+      service = cached.addService(hap.Service.Outlet, 'Lamp'),
+      characteristic = service.getCharacteristic(hap.Characteristic.On),
+      platform = createPlatform()
+    platform.configureAccessory(cached)
+    location.supportsLocationModeSwitching.mockReturnValue(modesResult.promise)
+    locations = [location]
+
+    const connection = platform.connectToApi()
+    await vi.waitFor(() =>
+      expect(location.supportsLocationModeSwitching).toHaveBeenCalled(),
+    )
+    homebridge.emit('shutdown')
+    modesResult.resolve(true)
+    await connection
+
+    expect(characteristic.listenerCount('set')).toBe(0)
+    expect(device.onData.observers).toHaveLength(0)
+    expect(homebridge.registerPlatformAccessories).not.toHaveBeenCalled()
+  })
+
   it('adds Panic Buttons and location mode accessories only when enabled', async () => {
     locations = [fakeLocation([panel()], { supportsModes: true })]
     await createPlatform().connectToApi()

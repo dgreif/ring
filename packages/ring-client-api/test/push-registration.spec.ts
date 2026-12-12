@@ -153,7 +153,7 @@ describe('push token registration', () => {
     })
   })
 
-  it('does not resubscribe again on a session refresh with the same token', async () => {
+  it('resubscribes after a successful session refresh with the same token', async () => {
     const { restClient, receiver } = await createApi()
 
     receiver.emitToken('token-1')
@@ -171,14 +171,52 @@ describe('push token registration', () => {
 
     await vi.waitFor(() => {
       expect(countRequests(restClient, clientApi('device'), 'PATCH')).toBe(2)
+      expect(
+        countRequests(
+          restClient,
+          clientApi(`doorbots/${intercomDevice.id}/subscribe`),
+          'POST',
+        ),
+      ).toBe(2)
     })
+  })
+
+  it('orders an explicit unsubscribe after an in-flight recovery subscription', async () => {
+    const subscribeUrl = clientApi(`doorbots/${intercomDevice.id}/subscribe`),
+      unsubscribeUrl = clientApi(`doorbots/${intercomDevice.id}/unsubscribe`)
+    let resolveSubscribe!: (response: unknown) => void
+    const request = vi.fn(({ url }: { url: string }) => {
+        if (url === subscribeUrl) {
+          return new Promise((resolve) => {
+            resolveSubscribe = resolve
+          })
+        }
+        return Promise.resolve({})
+      }),
+      { restClient, receiver } = await createApi(request),
+      intercom = (await api.getLocations())[0].intercoms[0]
+
+    receiver.emitToken('token-1')
+    await vi.waitFor(() => expect(resolveSubscribe).toBeTypeOf('function'))
+
+    const unsubscribe = intercom.unsubscribeFromDingEvents()
+    await Promise.resolve()
+    expect(countRequests(restClient, unsubscribeUrl, 'POST')).toBe(0)
+
+    resolveSubscribe({})
+    await unsubscribe
+
+    expect(countRequests(restClient, subscribeUrl, 'POST')).toBe(1)
+    expect(countRequests(restClient, unsubscribeUrl, 'POST')).toBe(1)
     expect(
-      countRequests(
-        restClient,
-        clientApi(`doorbots/${intercomDevice.id}/subscribe`),
-        'POST',
+      restClient.request.mock.calls.findIndex(
+        ([options]: [{ url: string }]) => options.url === subscribeUrl,
       ),
-    ).toBe(1)
+    ).toBeLessThan(
+      restClient.request.mock.calls.findIndex(
+        ([options]: [{ url: string }]) => options.url === unsubscribeUrl,
+      ),
+    )
   })
 
   it('does not resubscribe after disconnect while token registration is pending', async () => {

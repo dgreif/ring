@@ -18,6 +18,7 @@ export class RingIntercom {
   private initialData
   private restClient
   private dingEventsEnabled
+  private dingEventsRequest: Promise<unknown> = Promise.resolve()
 
   constructor(initialData: IntercomHandsetData, restClient: RingRestClient) {
     this.initialData = initialData
@@ -92,20 +93,24 @@ export class RingIntercom {
     return clientApi(`doorbots/${this.id}/${path}`)
   }
 
+  private setDingEventsEnabled(enabled: boolean) {
+    this.dingEventsEnabled = enabled
+    const request = this.dingEventsRequest.then(() =>
+      this.restClient.request({
+        method: 'POST',
+        url: this.doorbotUrl(enabled ? 'subscribe' : 'unsubscribe'),
+      }),
+    )
+    this.dingEventsRequest = request.catch(() => {})
+    return request
+  }
+
   subscribeToDingEvents() {
-    this.dingEventsEnabled = true
-    return this.restClient.request({
-      method: 'POST',
-      url: this.doorbotUrl('subscribe'),
-    })
+    return this.setDingEventsEnabled(true)
   }
 
   unsubscribeFromDingEvents() {
-    this.dingEventsEnabled = false
-    return this.restClient.request({
-      method: 'POST',
-      url: this.doorbotUrl('unsubscribe'),
-    })
+    return this.setDingEventsEnabled(false)
   }
 
   processPushNotification(notification: PushNotification) {

@@ -1,6 +1,11 @@
 import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
-import { InvalidAuthResponseError, RingRestClient } from '../rest-client.ts'
+import {
+  getRetryDelay,
+  InvalidAuthResponseError,
+  RingRestClient,
+} from '../rest-client.ts'
+import { RingApi } from '../api.ts'
 import { clearTimeouts, getHardwareId, toBase64 } from '../util.ts'
 import * as util from '../util.ts'
 import { firstValueFrom } from 'rxjs'
@@ -32,6 +37,8 @@ vi.mock('undici', async (importOriginal) => {
 })
 
 let sessionCreatedCount = 0,
+  failNextSessionCreation = false,
+  failNextAuthRefresh = false,
   client: RingRestClient
 const email = 'some@one.com',
   password = 'abc123!',
@@ -65,6 +72,14 @@ const email = 'some@one.com',
         }
 
         if (body.grant_type === 'refresh_token') {
+          if (
+            body.refresh_token === secondRefreshToken &&
+            failNextAuthRefresh
+          ) {
+            failNextAuthRefresh = false
+            return HttpResponse.json({ error: 'server_error' }, { status: 503 })
+          }
+
           if (body.refresh_token === refreshToken) {
             // Valid refresh token
             return HttpResponse.json(
@@ -168,6 +183,11 @@ const email = 'some@one.com',
     http.post(
       'https://api.ring.com/clients_api/session',
       async ({ request: req }) => {
+        if (failNextSessionCreation) {
+          failNextSessionCreation = false
+          return HttpResponse.json({}, { status: 401 })
+        }
+
         const authHeader = req.headers.get('Authorization')
 
         if (
@@ -213,6 +233,8 @@ async function wrapRefreshToken(rt: string) {
 
 beforeEach(() => {
   sessionCreatedCount = 0
+  failNextSessionCreation = false
+  failNextAuthRefresh = false
 })
 
 beforeAll(() => {
@@ -402,10 +424,12 @@ describe('getAuth', () => {
   it.each([400, 401])(
     'clears a refresh token explicitly rejected as invalid_grant with HTTP %i',
     async (status) => {
+      let requests = 0
       server.use(
-        http.post('https://oauth.ring.com/oauth/token', () =>
-          HttpResponse.json({ error: 'invalid_grant' }, { status }),
-        ),
+        http.post('https://oauth.ring.com/oauth/token', () => {
+          requests++
+          return HttpResponse.json({ error: 'invalid_grant' }, { status })
+        }),
       )
       client = new RingRestClient({ refreshToken: 'invalid-token' })
 
@@ -413,6 +437,7 @@ describe('getAuth', () => {
         'Refresh token is not valid.  Unable to authenticate with Ring servers.',
       )
       expect(client.refreshToken).toBeUndefined()
+      expect(requests).toBe(1)
     },
   )
 
@@ -455,6 +480,284 @@ describe('getAuth', () => {
       oldRefreshToken: refreshToken,
       newRefreshToken: await wrapRefreshToken(secondRefreshToken),
     })
+  })
+
+  it('still emits a genuine OAuth rotation that finishes after disconnect', async () => {
+    let finishAuth!: () => void, authStarted!: () => void
+    const started = new Promise<void>((resolve) => {
+        authStarted = resolve
+      }),
+      pendingAuth = new Promise<void>((resolve) => {
+        finishAuth = resolve
+      }),
+      api = new RingApi({ refreshToken }),
+      updates: unknown[] = []
+    client = api.restClient
+    api.onRefreshTokenUpdated.subscribe((update) => updates.push(update))
+    server.use(
+      http.post('https://oauth.ring.com/oauth/token', async () => {
+        authStarted()
+        await pendingAuth
+        return HttpResponse.json({
+          access_token: accessToken,
+          expires_in: 3600,
+          refresh_token: secondRefreshToken,
+        })
+      }),
+    )
+
+    const auth = client.getCurrentAuth()
+    await started
+    api.disconnect()
+    finishAuth()
+    await auth
+
+    expect(updates).toEqual([
+      {
+        oldRefreshToken: refreshToken,
+        newRefreshToken: await wrapRefreshToken(secondRefreshToken),
+      },
+    ])
+  })
+
+  it('shares an in-flight rotation with a replacement API and retains push credentials', async () => {
+    const started = Promise.withResolvers<void>(),
+      pending = Promise.withResolvers<void>(),
+      firstApi = new RingApi({ refreshToken }),
+      updates: Array<{ oldRefreshToken?: string; newRefreshToken: string }> =
+        [],
+      credentials = {
+        fcm: {
+          token: 'fcm-token',
+          installation: {
+            token: 'installation',
+            createdAt: 0,
+            expiresIn: 100,
+            refreshToken: 'refresh',
+            fid: 'fid',
+          },
+        },
+        gcm: {
+          androidId: 'id',
+          securityToken: 'security',
+          appId: 'app',
+          token: 'gcm',
+        },
+        keys: { privateKey: 'private', publicKey: 'public', authSecret: 'key' },
+        config: { projectId: 'project', vapidKey: 'vapid', bundleId: 'ring' },
+      }
+    let authRequests = 0
+    client = firstApi.restClient
+    firstApi.onRefreshTokenUpdated.subscribe((update) => updates.push(update))
+    server.use(
+      http.post('https://oauth.ring.com/oauth/token', async () => {
+        authRequests++
+        started.resolve()
+        await pending.promise
+        return HttpResponse.json({
+          access_token: accessToken,
+          expires_in: 3600,
+          refresh_token: secondRefreshToken,
+        })
+      }),
+    )
+    const first = client.getCurrentAuth()
+    await started.promise
+    firstApi.disconnect({ preserveRestClient: true })
+    const replacement = new RingApi({ refreshToken }, client),
+      second = replacement.restClient.getCurrentAuth()
+
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(authRequests).toBe(1)
+    pending.resolve()
+    await Promise.all([first, second])
+    replacement.restClient._internalOnly_pushNotificationCredentials =
+      credentials
+
+    expect(updates).toHaveLength(2)
+    expect(updates[1].oldRefreshToken).toBe(updates[0].newRefreshToken)
+    expect(
+      JSON.parse(Buffer.from(updates[1].newRefreshToken, 'base64').toString()),
+    ).toMatchObject({ rt: secondRefreshToken, pnc: credentials })
+    replacement.disconnect()
+  })
+
+  it('stops OAuth network retries on shutdown without leaving auth pending', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let requests = 0
+    server.use(
+      http.post('https://oauth.ring.com/oauth/token', () => {
+        requests++
+        return HttpResponse.error()
+      }),
+    )
+    const api = new RingApi({ refreshToken }),
+      logError = vi.spyOn(util, 'logError').mockImplementation(() => {})
+    client = api.restClient
+    const failed = expect(client.getCurrentAuth()).rejects.toThrow(
+      'Failed to refresh Ring access token',
+    )
+    try {
+      await vi.waitFor(() => expect(requests).toBe(1))
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBeGreaterThan(0))
+      api.disconnect()
+      await failed
+      expect(requests).toBe(1)
+    } finally {
+      vi.useRealTimers()
+      logError.mockRestore()
+    }
+  })
+
+  it('does not start an OAuth request after shutdown while hardware ID is pending', async () => {
+    const hardwareId = Promise.withResolvers<string>(),
+      mockHardwareId = vi
+        .spyOn(util, 'getHardwareId')
+        .mockReturnValue(hardwareId.promise),
+      logError = vi.spyOn(util, 'logError').mockImplementation(() => {})
+    let requests = 0
+    server.use(
+      http.post('https://oauth.ring.com/oauth/token', () => {
+        requests++
+        return HttpResponse.json({})
+      }),
+    )
+    const api = new RingApi({ refreshToken })
+    client = api.restClient
+    const failure = expect(client.getCurrentAuth()).rejects.toThrow(
+      'Failed to refresh Ring access token',
+    )
+    api.disconnect()
+    hardwareId.resolve('hardware-id')
+    try {
+      await failure
+      expect(requests).toBe(0)
+    } finally {
+      mockHardwareId.mockRestore()
+      logError.mockRestore()
+    }
+  })
+
+  it('persists in-flight auth after shutdown without starting its pending request', async () => {
+    const started = Promise.withResolvers<void>(),
+      pending = Promise.withResolvers<void>(),
+      logError = vi.spyOn(util, 'logError').mockImplementation(() => {}),
+      api = new RingApi({ refreshToken }),
+      updates: unknown[] = []
+    let requests = 0
+    client = api.restClient
+    api.onRefreshTokenUpdated.subscribe((update) => updates.push(update))
+    server.use(
+      http.post('https://oauth.ring.com/oauth/token', async () => {
+        started.resolve()
+        await pending.promise
+        return HttpResponse.json({
+          access_token: accessToken,
+          refresh_token: secondRefreshToken,
+          expires_in: 3600,
+        })
+      }),
+      http.get('https://api.ring.com/clients_api/after-shutdown', () => {
+        requests++
+        return HttpResponse.json({})
+      }),
+    )
+    const failure = expect(
+      client.request({
+        url: 'https://api.ring.com/clients_api/after-shutdown',
+      }),
+    ).rejects.toThrow('Ring client is disconnected')
+    try {
+      await started.promise
+      api.disconnect()
+      pending.resolve()
+      await failure
+      expect(requests).toBe(0)
+      expect(updates).toEqual([
+        {
+          oldRefreshToken: refreshToken,
+          newRefreshToken: await wrapRefreshToken(secondRefreshToken),
+        },
+      ])
+    } finally {
+      pending.resolve()
+      logError.mockRestore()
+    }
+  })
+
+  it('continues a pending OAuth retry when replacing a disconnected API', async () => {
+    let requests = 0
+    server.use(
+      http.post('https://oauth.ring.com/oauth/token', () => {
+        requests++
+        return requests === 1
+          ? HttpResponse.error()
+          : HttpResponse.json({
+              access_token: accessToken,
+              refresh_token: secondRefreshToken,
+              expires_in: 3600,
+            })
+      }),
+    )
+    const api = new RingApi({ refreshToken }),
+      random = vi.spyOn(Math, 'random').mockReturnValue(0)
+    client = api.restClient
+    const first = client.getCurrentAuth()
+    try {
+      await vi.waitFor(() => expect(requests).toBe(1))
+      api.disconnect({ preserveRestClient: true })
+      const replacement = new RingApi({ refreshToken }, client)
+      await Promise.all([first, replacement.restClient.getCurrentAuth()])
+      expect(requests).toBe(2)
+      replacement.disconnect()
+    } finally {
+      random.mockRestore()
+      client.close()
+    }
+  }, 10000)
+
+  it('recovers from an OAuth outage longer than three retries', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let requests = 0
+    server.use(
+      http.post('https://oauth.ring.com/oauth/token', () => {
+        requests++
+        return requests <= 4
+          ? HttpResponse.error()
+          : HttpResponse.json({
+              access_token: accessToken,
+              refresh_token: secondRefreshToken,
+              expires_in: 3600,
+            })
+      }),
+    )
+    const logError = vi.spyOn(util, 'logError').mockImplementation(() => {}),
+      random = vi.spyOn(Math, 'random').mockReturnValue(0)
+    client = new RingRestClient({ refreshToken })
+    try {
+      const auth = client.getCurrentAuth(),
+        advanceRetry = async (attempt: number, wait: number) => {
+          await vi.waitFor(() => expect(requests).toBe(attempt))
+          await vi.advanceTimersByTimeAsync(wait)
+        }
+      for (const [retry, wait] of [4000, 8000, 16000, 32000].entries()) {
+        await advanceRetry(retry + 1, wait)
+      }
+      await vi.waitFor(() => expect(requests).toBe(5))
+      await expect(auth).resolves.toMatchObject({
+        access_token: accessToken,
+        refresh_token: await wrapRefreshToken(secondRefreshToken),
+      })
+      expect(requests).toBe(5)
+      expect(client.refreshToken).toBe(
+        await wrapRefreshToken(secondRefreshToken),
+      )
+    } finally {
+      vi.useRealTimers()
+      logError.mockRestore()
+      random.mockRestore()
+      client.close()
+    }
   })
 
   it.each([
@@ -556,5 +859,203 @@ describe('fetch', () => {
     })
 
     expect(response).toEqual([])
+  })
+
+  it('shares one OAuth refresh between concurrent requests rejected with the same access token', async () => {
+    const refresh = Promise.withResolvers<void>(),
+      refreshStarted = Promise.withResolvers<void>()
+    let authRequests = 0,
+      rejectedRequests = 0
+    server.use(
+      http.post('https://oauth.ring.com/oauth/token', async () => {
+        const requestNumber = ++authRequests
+        if (requestNumber > 1) {
+          refreshStarted.resolve()
+          await refresh.promise
+        }
+        return HttpResponse.json({
+          access_token: requestNumber === 1 ? accessToken : secondAccessToken,
+          refresh_token:
+            requestNumber === 1 ? secondRefreshToken : thirdRefreshToken,
+          expires_in: 3600,
+        })
+      }),
+      http.get('https://api.ring.com/clients_api/concurrent', ({ request }) => {
+        if (request.headers.get('authorization') === `Bearer ${accessToken}`) {
+          rejectedRequests++
+          return HttpResponse.json({}, { status: 401 })
+        }
+        return HttpResponse.json([])
+      }),
+    )
+    client = new RingRestClient({ refreshToken })
+    await client.getCurrentAuth()
+    const requests = Promise.all([
+      client.request({ url: 'https://api.ring.com/clients_api/concurrent' }),
+      client.request({ url: 'https://api.ring.com/clients_api/concurrent' }),
+    ])
+    try {
+      await refreshStarted.promise
+      await vi.waitFor(() => expect(rejectedRequests).toBe(2))
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(authRequests).toBe(2)
+    } finally {
+      refresh.resolve()
+      await requests
+    }
+  })
+
+  it('does not refresh again when an old 401 arrives after a successful refresh', async () => {
+    const releaseOldResponse = Promise.withResolvers<void>(),
+      oldRequestStarted = Promise.withResolvers<void>()
+    let authRequests = 0
+    server.use(
+      http.post('https://oauth.ring.com/oauth/token', () => {
+        const requestNumber = ++authRequests
+        return HttpResponse.json({
+          access_token: requestNumber === 1 ? accessToken : secondAccessToken,
+          refresh_token:
+            requestNumber === 1 ? secondRefreshToken : thirdRefreshToken,
+          expires_in: 3600,
+        })
+      }),
+      http.get(
+        'https://api.ring.com/clients_api/:name',
+        async ({ request, params }) => {
+          if (
+            request.headers.get('authorization') === `Bearer ${accessToken}`
+          ) {
+            if (params.name === 'slow') {
+              oldRequestStarted.resolve()
+              await releaseOldResponse.promise
+            }
+            return HttpResponse.json({}, { status: 401 })
+          }
+          return HttpResponse.json([])
+        },
+      ),
+    )
+    client = new RingRestClient({ refreshToken })
+    await client.getCurrentAuth()
+    const slow = client.request({
+      url: 'https://api.ring.com/clients_api/slow',
+    })
+    await oldRequestStarted.promise
+    try {
+      await client.request({ url: 'https://api.ring.com/clients_api/fast' })
+      expect(authRequests).toBe(2)
+    } finally {
+      releaseOldResponse.resolve()
+    }
+    await slow
+    expect(authRequests).toBe(2)
+  })
+
+  it('shares one OAuth refresh between concurrent rejected sessions', async () => {
+    const refresh = Promise.withResolvers<void>(),
+      refreshStarted = Promise.withResolvers<void>()
+    let authRequests = 0,
+      rejectedSessions = 0
+    server.use(
+      http.post('https://oauth.ring.com/oauth/token', async () => {
+        const requestNumber = ++authRequests
+        if (requestNumber > 1) {
+          refreshStarted.resolve()
+          await refresh.promise
+        }
+        return HttpResponse.json({
+          access_token: requestNumber === 1 ? accessToken : secondAccessToken,
+          refresh_token:
+            requestNumber === 1 ? secondRefreshToken : thirdRefreshToken,
+          expires_in: 3600,
+        })
+      }),
+      http.post('https://api.ring.com/clients_api/session', ({ request }) => {
+        if (request.headers.get('authorization') === `Bearer ${accessToken}`) {
+          rejectedSessions++
+          return HttpResponse.json({}, { status: 401 })
+        }
+        return HttpResponse.json({ profile: { id: 1234 } })
+      }),
+    )
+    client = new RingRestClient({ refreshToken })
+    await client.getCurrentAuth()
+    const sessions = Promise.all([client.getSession(), client.getSession()])
+    try {
+      await refreshStarted.promise
+      await vi.waitFor(() => expect(rejectedSessions).toBe(2))
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(authRequests).toBe(2)
+    } finally {
+      refresh.resolve()
+      await sessions
+    }
+  })
+
+  it('retries requests after session recreation and auth refresh both fail', async () => {
+    const originalRefreshToken = await wrapRefreshToken(refreshToken)
+    client = new RingRestClient({ refreshToken: originalRefreshToken })
+    failNextSessionCreation = true
+    failNextAuthRefresh = true
+
+    await expect(
+      client.request({
+        url: 'https://api.ring.com/clients_api/some_endpoint',
+      }),
+    ).rejects.toThrow(
+      'Failed to refresh Ring access token (HTTP 503). The existing refresh token has been kept.',
+    )
+    expect(client.refreshToken).toBe(await wrapRefreshToken(secondRefreshToken))
+
+    await expect(
+      client.request({
+        url: 'https://api.ring.com/clients_api/some_endpoint',
+      }),
+    ).resolves.toEqual([])
+  })
+})
+
+describe('retries without a response', () => {
+  it('doubles the wait with jitter capped at 60 seconds', () => {
+    const waits = [0, 1, 2, 3, 4, 5, 6, 10, 8000].map((retryCount) =>
+      getRetryDelay(retryCount, () => 0.5),
+    )
+    expect(waits).toEqual([
+      5000, 10000, 20000, 40000, 54000, 54000, 54000, 54000, 54000,
+    ])
+    expect(getRetryDelay(0, () => 0)).toBe(4000)
+    expect(getRetryDelay(0, () => 1)).toBe(6000)
+    expect(getRetryDelay(8000, () => 0)).toBe(48000)
+    expect(getRetryDelay(8000, () => 0.5)).toBe(54000)
+    expect(getRetryDelay(8000, () => 1)).toBe(60000)
+  })
+
+  it('recovers after network errors with a maximum wait of 60 seconds', async () => {
+    let attempts = 0
+    server.use(
+      http.get('https://api.ring.com/clients_api/unreachable', () => {
+        attempts++
+        return attempts <= 6 ? HttpResponse.error() : HttpResponse.json([])
+      }),
+    )
+    vi.spyOn(Math, 'random').mockReturnValue(1)
+    vi.spyOn(util, 'logError').mockImplementation(() => {})
+    vi.spyOn(util, 'logDebug').mockImplementation(() => {})
+    const delay = vi.spyOn(util, 'delay').mockResolvedValue(undefined)
+
+    try {
+      client = new RingRestClient({ refreshToken })
+      const response = await client.request({
+        url: 'https://api.ring.com/clients_api/unreachable',
+      })
+
+      expect(response).toEqual([])
+      expect(attempts).toBe(7)
+      expect(delay.mock.calls.map(([ms]) => ms)).toEqual([
+        6000, 12000, 24000, 48000, 60000, 60000,
+      ])
+    } finally {
+      vi.restoreAllMocks()
+    }
   })
 })

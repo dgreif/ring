@@ -26,6 +26,9 @@ vi.mock('@eneris/push-receiver', () => {
     connect() {
       return Promise.resolve()
     }
+    registerIfNeeded() {
+      return Promise.resolve()
+    }
     destroy() {}
     whenReady = Promise.resolve()
 

@@ -9,6 +9,7 @@ const receiver = vi.hoisted(() => ({
   on: vi.fn(),
   onCredentialsChanged: vi.fn(),
   onNotification: vi.fn<(listener: NotificationListener) => void>(),
+  registerIfNeeded: vi.fn(),
 }))
 
 // Exercise Ring's real handler and logger without opening an FCM connection.
@@ -18,6 +19,9 @@ vi.mock('@eneris/push-receiver', () => ({
     on = receiver.on
     onCredentialsChanged = receiver.onCredentialsChanged
     onNotification = receiver.onNotification
+    registerIfNeeded = receiver.registerIfNeeded
+    whenReady = Promise.resolve()
+    destroy = vi.fn()
   },
 }))
 
@@ -117,9 +121,8 @@ describe('startup push logging', () => {
   })
 
   it('keeps receiver warnings visible with debug disabled', async () => {
-    const { default: receiverLogger } = await import(
-        '@eneris/push-receiver/dist/utils/logger.js'
-      ),
+    const { default: receiverLogger } =
+        await import('@eneris/push-receiver/dist/utils/logger.js'),
       warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
 
     ;(receiverLogger.default || receiverLogger).warn('synthetic warning')

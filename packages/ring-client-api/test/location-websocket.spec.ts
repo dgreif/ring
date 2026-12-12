@@ -163,6 +163,128 @@ describe('Location hub websocket', () => {
     noHub.disconnect()
   })
 
+  it('coalesces unresolved location mode polls and resumes after recovery', async () => {
+    vi.useFakeTimers()
+    let resolveInitialRequest!: (response: { mode: string }) => void,
+      modeRequests = 0
+    const pendingModeResponse = new Promise<{ mode: string }>((resolve) => {
+      resolveInitialRequest = resolve
+    })
+    let modeLocation: Location | undefined
+
+    restClient.request.mockImplementation(({ url }: { url: string }) => {
+      if (url === appApi(`mode/location/${userLocation.location_id}`)) {
+        modeRequests++
+        return modeRequests === 1
+          ? pendingModeResponse
+          : Promise.resolve({ mode: 'home' })
+      }
+
+      return Promise.resolve({})
+    })
+
+    try {
+      modeLocation = new Location(
+        userLocation,
+        [],
+        [],
+        [],
+        {
+          hasHubs: false,
+          hasAlarmBaseStation: false,
+          locationModePollingSeconds: 1,
+        },
+        restClient as any,
+      )
+
+      const initialRead = modeLocation.getLocationMode()
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(modeRequests).toBe(1)
+
+      const locationMode = firstValueFrom(modeLocation.onLocationMode)
+      resolveInitialRequest({ mode: 'home' })
+      await expect(initialRead).resolves.toMatchObject({ mode: 'home' })
+      await locationMode
+
+      await vi.advanceTimersByTimeAsync(1100)
+      expect(modeRequests).toBe(2)
+    } finally {
+      modeLocation?.disconnect()
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not apply a stale location mode read after a mode write', async () => {
+    let resolvePendingRead!: (response: { mode: string }) => void
+    const pendingRead = new Promise<{ mode: string }>((resolve) => {
+      resolvePendingRead = resolve
+    })
+    let modeLocation: Location | undefined
+
+    restClient.request.mockImplementation(
+      ({ url, method }: { url: string; method?: string }) => {
+        if (url === appApi(`mode/location/${userLocation.location_id}`)) {
+          return method === 'POST'
+            ? Promise.resolve({ mode: 'away' })
+            : pendingRead
+        }
+
+        return Promise.resolve({})
+      },
+    )
+
+    try {
+      modeLocation = new Location(
+        userLocation,
+        [],
+        [],
+        [],
+        { hasHubs: false, hasAlarmBaseStation: false },
+        restClient as any,
+      )
+      const observedModes: string[] = []
+      modeLocation.onLocationMode.subscribe((mode) => observedModes.push(mode))
+      const staleRead = modeLocation.getLocationMode()
+
+      await modeLocation.setLocationMode('away')
+      resolvePendingRead({ mode: 'home' })
+      await staleRead
+
+      expect(observedModes).toEqual(['away'])
+      expect(restClient.request).toHaveBeenCalledTimes(2)
+    } finally {
+      modeLocation?.disconnect()
+    }
+  })
+
+  it('does not publish a location mode read after disconnect', async () => {
+    let resolvePendingRead!: (response: { mode: string }) => void
+    const pendingRead = new Promise<{ mode: string }>((resolve) => {
+      resolvePendingRead = resolve
+    })
+    restClient.request.mockImplementation(() => pendingRead)
+
+    const modeLocation = new Location(
+      userLocation,
+      [],
+      [],
+      [],
+      { hasHubs: false, hasAlarmBaseStation: false },
+      restClient as any,
+    )
+    let publishedMode = false
+    modeLocation.onLocationMode.subscribe(() => {
+      publishedMode = true
+    })
+    const modeRead = modeLocation.getLocationMode()
+
+    modeLocation.disconnect()
+    resolvePendingRead({ mode: 'home' })
+    await modeRead
+
+    expect(publishedMode).toBe(false)
+  })
+
   it('tracks SessionInfo offline/online and re-requests device list on recovery', async () => {
     const devicesPromise = location.getDevices()
     await vi.waitFor(() => expect(MockWebSocket.latest()).toBeTruthy())

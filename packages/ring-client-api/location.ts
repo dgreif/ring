@@ -11,6 +11,7 @@ import {
   concatMap,
   debounceTime,
   distinctUntilChanged,
+  exhaustMap,
   filter,
   map,
   scan,
@@ -121,6 +122,8 @@ export class Location extends Subscribed {
   private onLocationModeRequested = new Subject()
   reconnecting = false
   private disconnected = false
+  private locationModeRequest?: Promise<LocationModeResponse>
+  private locationModeRequestId = 0
   connectionPromise?: Promise<WebSocket>
   securityPanel?: RingDevice
   assets?: TicketAsset[]
@@ -196,7 +199,14 @@ export class Location extends Subscribed {
       this.addSubscriptions(
         merge(this.onLocationModeRequested, this.onLocationMode)
           .pipe(debounceTime(options.locationModePollingSeconds * 1000))
-          .subscribe(() => this.getLocationMode()),
+          .pipe(
+            exhaustMap(() =>
+              this.getLocationMode().catch((error) => {
+                logError(error)
+              }),
+            ),
+          )
+          .subscribe(),
       )
 
       this.getLocationMode().catch(logError)
@@ -527,20 +537,44 @@ export class Location extends Subscribed {
     return this.triggerAlarm(DispatchSignalType.Fire)
   }
 
-  async getLocationMode() {
+  getLocationMode() {
     this.onLocationModeRequested.next(null)
 
-    const response = await this.restClient.request<LocationModeResponse>({
-      method: 'GET',
-      url: appApi(`mode/location/${this.id}`),
-    })
+    if (this.locationModeRequest) {
+      return this.locationModeRequest
+    }
 
-    this.onLocationMode.next(response.mode)
+    const requestId = this.locationModeRequestId,
+      request = this.restClient
+        .request<LocationModeResponse>({
+          method: 'GET',
+          url: appApi(`mode/location/${this.id}`),
+        })
+        .then((response) => {
+          if (!this.disconnected && requestId === this.locationModeRequestId) {
+            this.onLocationMode.next(response.mode)
+          }
+          return response
+        })
+        .finally(() => {
+          if (this.locationModeRequest === request) {
+            this.locationModeRequest = undefined
+          }
+        })
 
-    return response
+    this.locationModeRequest = request
+
+    return request
+  }
+
+  private invalidateLocationModeRequest() {
+    this.locationModeRequestId++
+    this.locationModeRequest = undefined
   }
 
   async setLocationMode(mode: LocationModeInput) {
+    this.invalidateLocationModeRequest()
+
     const response = await this.restClient.request<LocationModeResponse>({
       method: 'POST',
       url: appApi(`mode/location/${this.id}`),
@@ -553,6 +587,8 @@ export class Location extends Subscribed {
   }
 
   async disableLocationModes() {
+    this.invalidateLocationModeRequest()
+
     await this.restClient.request<void>({
       method: 'DELETE',
       url: appApi(`mode/location/${this.id}/settings`),
@@ -561,6 +597,8 @@ export class Location extends Subscribed {
   }
 
   async enableLocationModes() {
+    this.invalidateLocationModeRequest()
+
     const response =
       await this.restClient.request<LocationModeSettingsResponse>({
         method: 'POST',
@@ -580,6 +618,8 @@ export class Location extends Subscribed {
   }
 
   setLocationModeSettings(settings: LocationModeSettings) {
+    this.invalidateLocationModeRequest()
+
     return this.restClient.request<LocationModeSettingsResponse>({
       method: 'POST',
       url: appApi(`mode/location/${this.id}/settings`),
@@ -595,6 +635,8 @@ export class Location extends Subscribed {
   }
 
   setLocationModeSharing(sharedUsersEnabled: boolean) {
+    this.invalidateLocationModeRequest()
+
     return this.restClient.request<LocationModeSharing>({
       method: 'POST',
       url: appApi(`mode/location/${this.id}/sharing`),

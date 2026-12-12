@@ -89,6 +89,52 @@ describe('Live updates — camera / chime polling', () => {
 
     await vi.waitFor(() => expect(ringDevicesCall).toBeGreaterThan(before))
   })
+
+  it('coalesces poll ticks while ring_devices is unresolved and resumes after recovery', async () => {
+    const [location] = await api.getLocations(),
+      garage = location.cameras.find((c) => c.id === stickupCamera.id)!
+    let resolvePendingRequest!: (response: unknown) => void,
+      pollRequests = 0
+    const updatedResponse = {
+        ...buildRingDevicesResponse(),
+        stickup_cams: [
+          {
+            ...stickupCamera,
+            led_status: 'on',
+            battery_life: '50',
+          },
+        ],
+      },
+      pendingResponse = new Promise<unknown>((resolve) => {
+        resolvePendingRequest = resolve
+      })
+
+    restClient.request.mockImplementation(({ url }: { url: string }) => {
+      if (url === clientApi('ring_devices')) {
+        pollRequests++
+        return pollRequests === 1
+          ? pendingResponse
+          : Promise.resolve(updatedResponse)
+      }
+
+      return Promise.resolve({})
+    })
+
+    await vi.waitFor(() => expect(pollRequests).toBe(1))
+    await new Promise((resolve) => setTimeout(resolve, 180))
+    expect(pollRequests).toBe(1)
+
+    const updated = firstValueFrom(
+      garage.onData.pipe(
+        filter((data) => (data as any).led_status === 'on'),
+        take(1),
+      ),
+    )
+    resolvePendingRequest(updatedResponse)
+
+    await updated
+    await vi.waitFor(() => expect(pollRequests).toBeGreaterThan(1))
+  })
 })
 
 describe('Live updates — camera push notifications', () => {

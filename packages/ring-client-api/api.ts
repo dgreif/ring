@@ -21,8 +21,8 @@ import { RingChime } from './ring-chime.ts'
 import { combineLatest, EMPTY, merge, Subject } from 'rxjs'
 import {
   debounceTime,
+  exhaustMap,
   startWith,
-  switchMap,
   throttleTime,
 } from 'rxjs/operators'
 import {
@@ -193,8 +193,8 @@ export class RingApi extends Subscribed {
     this.addSubscriptions(
       merge(onDeviceRequestUpdate, onPollForStatusUpdate)
         .pipe(
-          throttleTime(500),
-          switchMap(() => this.fetchRingDevices().catch(() => null)),
+          throttleTime(500, undefined, { trailing: true }),
+          exhaustMap(() => this.fetchRingDevices().catch(() => null)),
         )
         .subscribe((response) => {
           onUpdateReceived.next(null)

@@ -411,6 +411,10 @@ describe('RingPlatform', () => {
     getLocations.mockImplementationOnce(function (this: RingApi) {
       this.restClient.onRefreshTokenUpdated.next({
         oldRefreshToken: 'old-token',
+        newRefreshToken: 'first-rotated-token',
+      })
+      this.restClient.onRefreshTokenUpdated.next({
+        oldRefreshToken: 'first-rotated-token',
         newRefreshToken: 'rotated-token',
       })
       throw transientHttpError()
@@ -441,13 +445,21 @@ describe('RingPlatform', () => {
     vi.useFakeTimers()
     const platform = createPlatform()
     rmSync(configPath)
-    getLocations.mockImplementationOnce(function (this: RingApi) {
-      this.restClient.onRefreshTokenUpdated.next({
-        oldRefreshToken: 'old-token',
-        newRefreshToken: 'rotated-token',
+    getLocations
+      .mockImplementationOnce(function (this: RingApi) {
+        this.restClient.onRefreshTokenUpdated.next({
+          oldRefreshToken: 'old-token',
+          newRefreshToken: 'first-rotated-token',
+        })
+        throw transientHttpError()
       })
-      throw transientHttpError()
-    })
+      .mockImplementationOnce(function (this: RingApi) {
+        this.restClient.onRefreshTokenUpdated.next({
+          oldRefreshToken: 'first-rotated-token',
+          newRefreshToken: 'rotated-token',
+        })
+        return Promise.resolve(locations as any)
+      })
 
     homebridge.emit('didFinishLaunching')
     await vi.waitFor(() =>
@@ -456,18 +468,25 @@ describe('RingPlatform', () => {
       ),
     )
 
-    expect(platform.config.refreshToken).toBe('rotated-token')
+    expect(platform.config.refreshToken).toBe('first-rotated-token')
     expect(log.error).toHaveBeenCalledWith(
       'Failed to persist the refreshed Ring token',
     )
     expect(log.error).toHaveBeenCalledWith(expect.stringContaining('ENOENT'))
 
+    writeFileSync(configPath, '{"refreshToken":"old-token"}')
     await vi.advanceTimersByTimeAsync(5000)
     await vi.waitFor(() => expect(getLocations).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() =>
+      expect(readFileSync(configPath, 'utf8')).toBe(
+        '{"refreshToken":"rotated-token"}',
+      ),
+    )
 
+    expect(platform.config.refreshToken).toBe('rotated-token')
     expect(
       (getLocations.mock.contexts[1] as RingApi).restClient.refreshToken,
-    ).toBe('rotated-token')
+    ).toBe('first-rotated-token')
     homebridge.emit('shutdown')
   })
 })

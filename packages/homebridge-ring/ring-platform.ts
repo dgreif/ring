@@ -179,6 +179,7 @@ export class RingPlatform implements DynamicPlatformPlugin {
   private activeRingApi?: RingApi
   private isShuttingDown = false
   private isConnected = false
+  private lastPersistedRefreshToken?: string
 
   public log
   public config
@@ -192,6 +193,8 @@ export class RingPlatform implements DynamicPlatformPlugin {
     this.log = log
     this.config = config
     this.api = api
+    this.lastPersistedRefreshToken =
+      typeof config.refreshToken === 'string' ? config.refreshToken : undefined
 
     if (!config.disableLogs) {
       useLogger({
@@ -283,11 +286,6 @@ export class RingPlatform implements DynamicPlatformPlugin {
   }
 
   private persistRefreshTokens(ringApi: RingApi) {
-    let lastPersistedRefreshToken =
-      typeof this.config.refreshToken === 'string'
-        ? this.config.refreshToken
-        : undefined
-
     ringApi.onRefreshTokenUpdated.subscribe(
       ({ oldRefreshToken, newRefreshToken }) => {
         if (typeof oldRefreshToken !== 'string' || !oldRefreshToken) {
@@ -301,7 +299,7 @@ export class RingPlatform implements DynamicPlatformPlugin {
         this.config.refreshToken = newRefreshToken
         try {
           const refreshTokenToReplace =
-            lastPersistedRefreshToken ?? oldRefreshToken
+            this.lastPersistedRefreshToken ?? oldRefreshToken
           let hasRefreshToken = false
           const updated = updateHomebridgeConfig(this.api, (configContents) => {
             if (configContents.includes(refreshTokenToReplace)) {
@@ -315,7 +313,7 @@ export class RingPlatform implements DynamicPlatformPlugin {
             return configContents
           })
           if (updated || hasRefreshToken) {
-            lastPersistedRefreshToken = newRefreshToken
+            this.lastPersistedRefreshToken = newRefreshToken
           } else {
             this.log.warn(
               'Could not find the previous Ring refresh token in Homebridge config to replace',

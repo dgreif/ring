@@ -282,6 +282,57 @@ export class RingPlatform implements DynamicPlatformPlugin {
     return !this.isShuttingDown && this.activeRingApi === ringApi
   }
 
+  private persistRefreshTokens(ringApi: RingApi) {
+    let lastPersistedRefreshToken =
+      typeof this.config.refreshToken === 'string'
+        ? this.config.refreshToken
+        : undefined
+
+    ringApi.onRefreshTokenUpdated.subscribe(
+      ({ oldRefreshToken, newRefreshToken }) => {
+        if (typeof oldRefreshToken !== 'string' || !oldRefreshToken) {
+          return
+        }
+        if (typeof newRefreshToken !== 'string') {
+          this.log.error('Received an invalid refreshed Ring token')
+          return
+        }
+
+        this.config.refreshToken = newRefreshToken
+        try {
+          const refreshTokenToReplace =
+            lastPersistedRefreshToken ?? oldRefreshToken
+          let hasRefreshToken = false
+          const updated = updateHomebridgeConfig(this.api, (configContents) => {
+            if (configContents.includes(refreshTokenToReplace)) {
+              hasRefreshToken = true
+              return configContents.replace(
+                refreshTokenToReplace,
+                newRefreshToken,
+              )
+            }
+            hasRefreshToken = configContents.includes(newRefreshToken)
+            return configContents
+          })
+          if (updated || hasRefreshToken) {
+            lastPersistedRefreshToken = newRefreshToken
+          } else {
+            this.log.warn(
+              'Could not find the previous Ring refresh token in Homebridge config to replace',
+            )
+          }
+        } catch (error) {
+          this.log.error('Failed to persist the refreshed Ring token')
+          this.log.error(
+            error instanceof Error
+              ? (error.stack ?? error.message)
+              : String(error),
+          )
+        }
+      },
+    )
+  }
+
   configureAccessory(accessory: PlatformAccessory) {
     logInfo(
       `Configuring cached accessory ${accessory.UUID} ${accessory.displayName}`,
@@ -308,6 +359,7 @@ export class RingPlatform implements DynamicPlatformPlugin {
         systemId: getSystemId(api.user.storagePath()),
       })
     this.activeRingApi = ringApi
+    this.persistRefreshTokens(ringApi)
 
     const connectionPromise = this.configureAccessories(ringApi)
       .then(() => {
@@ -551,17 +603,5 @@ export class RingPlatform implements DynamicPlatformPlugin {
       this.homebridgeAccessories[activeAccessoryId] =
         accessoryCache[activeAccessoryId]
     })
-
-    ringApi.onRefreshTokenUpdated.subscribe(
-      ({ oldRefreshToken, newRefreshToken }) => {
-        if (!oldRefreshToken) {
-          return
-        }
-
-        updateHomebridgeConfig(this.api, (configContents) => {
-          return configContents.replace(oldRefreshToken, newRefreshToken)
-        })
-      },
-    )
   }
 }

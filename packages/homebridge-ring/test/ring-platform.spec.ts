@@ -404,4 +404,70 @@ describe('RingPlatform', () => {
       '{"refreshToken":"new-token"}',
     )
   })
+
+  it('persists rotated tokens before discovery fails and retries with the new token', async () => {
+    vi.useFakeTimers()
+    const platform = createPlatform()
+    getLocations.mockImplementationOnce(function (this: RingApi) {
+      this.restClient.onRefreshTokenUpdated.next({
+        oldRefreshToken: 'old-token',
+        newRefreshToken: 'rotated-token',
+      })
+      throw transientHttpError()
+    })
+
+    homebridge.emit('didFinishLaunching')
+    await vi.waitFor(() =>
+      expect(log.info).toHaveBeenCalledWith(
+        'Retrying connection to Ring in 5 seconds',
+      ),
+    )
+
+    expect(platform.config.refreshToken).toBe('rotated-token')
+    expect(readFileSync(configPath, 'utf8')).toBe(
+      '{"refreshToken":"rotated-token"}',
+    )
+
+    await vi.advanceTimersByTimeAsync(5000)
+    await vi.waitFor(() => expect(getLocations).toHaveBeenCalledTimes(2))
+
+    expect(
+      (getLocations.mock.contexts[1] as RingApi).restClient.refreshToken,
+    ).toBe('rotated-token')
+    homebridge.emit('shutdown')
+  })
+
+  it('continues retrying with a rotated token when persistence fails', async () => {
+    vi.useFakeTimers()
+    const platform = createPlatform()
+    rmSync(configPath)
+    getLocations.mockImplementationOnce(function (this: RingApi) {
+      this.restClient.onRefreshTokenUpdated.next({
+        oldRefreshToken: 'old-token',
+        newRefreshToken: 'rotated-token',
+      })
+      throw transientHttpError()
+    })
+
+    homebridge.emit('didFinishLaunching')
+    await vi.waitFor(() =>
+      expect(log.info).toHaveBeenCalledWith(
+        'Retrying connection to Ring in 5 seconds',
+      ),
+    )
+
+    expect(platform.config.refreshToken).toBe('rotated-token')
+    expect(log.error).toHaveBeenCalledWith(
+      'Failed to persist the refreshed Ring token',
+    )
+    expect(log.error).toHaveBeenCalledWith(expect.stringContaining('ENOENT'))
+
+    await vi.advanceTimersByTimeAsync(5000)
+    await vi.waitFor(() => expect(getLocations).toHaveBeenCalledTimes(2))
+
+    expect(
+      (getLocations.mock.contexts[1] as RingApi).restClient.refreshToken,
+    ).toBe('rotated-token')
+    homebridge.emit('shutdown')
+  })
 })

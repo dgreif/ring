@@ -61,6 +61,38 @@ describe('Ring Camera', () => {
     })
   })
 
+  describe('model', () => {
+    function modelForKind(kind: string) {
+      const mockCameraData = {
+          id: 123456,
+          description: 'Test Camera',
+          kind,
+          settings: {},
+        } as any,
+        mockRestClient = {
+          request: vi.fn(),
+          onSession: {
+            pipe: vi.fn().mockReturnValue({
+              subscribe: vi.fn(),
+            }),
+          },
+        } as any
+
+      return new RingCamera(mockCameraData, false, mockRestClient, false).model
+    }
+
+    it('should name the Indoor Cam generations', () => {
+      expect(modelForKind('stickup_cam_mini')).toEqual('Indoor Cam')
+      expect(modelForKind('stickup_cam_mini_v2')).toEqual(
+        'Indoor Cam (2nd Gen)',
+      )
+    })
+
+    it('should fall back to Unknown Model for an unrecognized kind', () => {
+      expect(modelForKind('not_a_real_camera_kind')).toEqual('Unknown Model')
+    })
+  })
+
   describe('startLiveCall', () => {
     it('should throw an error when live_view_disabled is true', async () => {
       // Create a mock camera data object with minimal required fields

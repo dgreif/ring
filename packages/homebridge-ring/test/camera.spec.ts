@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Camera } from '../camera.ts'
+import * as util from 'ring-client-api/util'
 import {
   emptyConfig,
   getCharacteristic,
@@ -8,6 +9,10 @@ import {
   mockRingCamera,
   expectSet,
 } from './harness.ts'
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
 
 describe('Camera', () => {
   it('light + siren Ring ↔ Homebridge without exercising RTP', async () => {
@@ -118,11 +123,59 @@ describe('Camera', () => {
         hap.Characteristic.On,
       )
 
-    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(util, 'logError').mockImplementation(() => {})
     device.setLight.mockRejectedValueOnce(new Error('Ring said no'))
 
     await light.setValue(true)
     await vi.waitFor(() => expect(light.value).toBe(false))
+  })
+
+  it('keeps the newer light target when an older command fails', async () => {
+    vi.useFakeTimers()
+    try {
+      const device = mockRingCamera({ led_status: 'off' }),
+        { platformAccessory } = initAccessory(
+          Camera,
+          device,
+          'Garage Cam',
+          'camera-overlapping-writes',
+        ),
+        light = getCharacteristic(
+          platformAccessory,
+          hap.Service.Lightbulb,
+          hap.Characteristic.On,
+        )
+      let rejectFirst!: (error: Error) => void, secondSucceeded!: () => void
+      const secondSuccess = new Promise<void>((resolve) => {
+          secondSucceeded = resolve
+        }),
+        logError = vi.spyOn(util, 'logError').mockImplementation(() => {})
+      device.setLight
+        .mockImplementationOnce(
+          () =>
+            new Promise((_, reject) => {
+              rejectFirst = reject
+            }),
+        )
+        .mockImplementationOnce(() =>
+          Promise.resolve(true).then(() => {
+            secondSucceeded()
+            return true
+          }),
+        )
+
+      await light.setValue(true)
+      await light.setValue(true)
+      await secondSuccess
+      const error = new Error('older request failed')
+      rejectFirst(error)
+      await vi.waitFor(() => expect(logError).toHaveBeenCalledWith(error))
+
+      device.updateData({ led_status: 'off' })
+      expect(light.value).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('GET returns the cached value and requests a fresh update', async () => {

@@ -1,5 +1,6 @@
 ---
 'homebridge-ring': patch
+'ring-client-api': patch
 ---
 
-When an on/off style command to Ring fails, show the value Ring last reported in the Home app instead of leaving the tile on a value that never took effect.
+Return rejected hub commands to callers so Homebridge can restore the value Ring last reported instead of leaving an accessory on a value that never took effect.

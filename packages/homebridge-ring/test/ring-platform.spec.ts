@@ -32,6 +32,7 @@ import {
   createRingDevice,
   hap,
   mockLocation,
+  mockRingCamera,
   PlatformAccessory,
 } from './harness.ts'
 
@@ -67,12 +68,6 @@ function fakeLocation(devices: RingDevice[], { supportsModes = false } = {}) {
     getLocationMode: vi.fn(() => Promise.resolve({ mode: 'disarmed' })),
   }
 }
-
-vi.mock('../camera.ts', () => ({
-  Camera: class {
-    initBase() {}
-  },
-}))
 
 describe('RingPlatform', () => {
   let storagePath: string,
@@ -360,11 +355,10 @@ describe('RingPlatform', () => {
   })
 
   it('tells the user to pair a configured camera in the Home app', async () => {
-    const camera = Object.create(RingCamera.prototype, {
-      id: { value: 1002 },
-      name: { value: 'Garage Cam' },
-      deviceType: { value: 'stickup_cam_mini' },
-    })
+    const camera = Object.setPrototypeOf(
+      { ...mockRingCamera(), deviceType: 'stickup_cam_mini' },
+      RingCamera.prototype,
+    )
     locations = [{ ...fakeLocation([]), cameras: [camera] } as any]
     await createPlatform({ disableLogs: false }).connectToApi()
     const lines = log.info.mock.calls.map((c) => String(c[0]))

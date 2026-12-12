@@ -307,7 +307,7 @@ describe('locations and devices shared through user permissions', () => {
     expect(allCameras.map((c) => c.id).sort()).toEqual([6001, 6002])
   })
 
-  it('keeps working from the legacy endpoints when the v3 endpoints fail, without retrying on every poll', async () => {
+  it('keeps working from the legacy endpoints when the v3 endpoints fail', async () => {
     const restClient = createMockRestClient(({ url }) => {
       switch (url) {
         case deviceApi('locations'):
@@ -328,7 +328,50 @@ describe('locations and devices shared through user permissions', () => {
     expect(location.locationId).toBe(LOCATION_ID)
     expect(location.cameras.map((c) => c.id)).toContain(doorbellCamera.id)
     expect(location.cameras.some((c) => c.isShared)).toBe(false)
-    expect(countRequests(restClient, deviceInfoApi('devices'))).toBe(1)
+    expect(countRequests(restClient, deviceInfoApi('devices'))).toBe(2)
+  })
+
+  it('retries shared-device discovery after an initial request failure', async () => {
+    let failV3 = true
+    const restClient = sharedAccountRestClient(({ url }) =>
+      url === deviceInfoApi('devices')
+        ? failV3
+          ? Promise.reject(new Error('v3 unavailable'))
+          : undefined
+        : undefined,
+    )
+    api = createApi(restClient)
+
+    expect((await api.fetchRingDevices()).allCameras).toEqual([])
+    failV3 = false
+    expect(
+      (await api.fetchRingDevices()).allCameras.map((c) => c.id).sort(),
+    ).toEqual([6001, 6002])
+    expect(countRequests(restClient, deviceInfoApi('devices'))).toBe(2)
+  })
+
+  it('keeps polling shared devices after a successful empty response', async () => {
+    let deviceInfoRequests = 0
+    const restClient = sharedAccountRestClient(({ url }) => {
+      if (url !== deviceInfoApi('devices')) {
+        return undefined
+      }
+
+      deviceInfoRequests++
+      return Promise.resolve({
+        devices: deviceInfoRequests === 2 ? [] : [sharedStickupCam],
+      })
+    })
+    api = createApi(restClient)
+
+    expect((await api.fetchRingDevices()).allCameras.map((c) => c.id)).toEqual([
+      6001,
+    ])
+    expect((await api.fetchRingDevices()).allCameras).toEqual([])
+    expect((await api.fetchRingDevices()).allCameras.map((c) => c.id)).toEqual([
+      6001,
+    ])
+    expect(countRequests(restClient, deviceInfoApi('devices'))).toBe(3)
   })
 
   it('keeps polling shared devices after a failed v3 request', async () => {

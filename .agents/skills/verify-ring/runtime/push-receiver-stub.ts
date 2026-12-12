@@ -45,6 +45,12 @@ export class PushReceiver {
 
   async connect() {
     this.stopped = false
+    await this.registerIfNeeded()
+    this.openStream()
+    this.resolveReady()
+  }
+
+  async registerIfNeeded() {
     if (!this.credentials?.fcm?.token) {
       const oldCredentials = this.credentials
       this.credentials = {
@@ -57,8 +63,7 @@ export class PushReceiver {
         listener({ oldCredentials, newCredentials: this.credentials })
       }
     }
-    this.openStream()
-    this.resolveReady()
+    return this.credentials
   }
 
   disconnect() {

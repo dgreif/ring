@@ -75,6 +75,7 @@ export function createMockRestClient(
   onSession: Subject<unknown>
   baseSessionMetadata: { api_version: number; device_model: string }
   clearTimeouts: any
+  close: any
   _internalOnly_pushNotificationCredentials: any
 } {
   return {
@@ -85,6 +86,7 @@ export function createMockRestClient(
       device_model: 'ring-client-api',
     },
     clearTimeouts: vi.fn(),
+    close: vi.fn(),
     _internalOnly_pushNotificationCredentials: undefined,
   }
 }

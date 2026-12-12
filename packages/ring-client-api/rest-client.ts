@@ -15,6 +15,7 @@ import type {
 } from './ring-types.ts'
 import { ReplaySubject } from 'rxjs'
 import assert from 'assert'
+import { setTimeout as delayWithSignal } from 'node:timers/promises'
 import type { Credentials } from '@eneris/push-receiver/dist/types.d.js'
 // Import fetch from the same undici package as Agent. Node's global fetch is
 // backed by a bundled undici that can be a different major than the npm
@@ -85,6 +86,8 @@ export class InvalidAuthResponseError extends Error {
   name = 'InvalidAuthResponseError'
 }
 
+class NetworkRetriesExhaustedError extends Error {}
+
 async function responseToError(response: Response) {
   const error = new Error() as ResponseError
   error.response = {
@@ -109,7 +112,8 @@ async function responseToError(response: Response) {
 }
 
 const retryDelayStartMs = 5000,
-  retryDelayMaxMs = 60 * 1000
+  retryDelayMaxMs = 60 * 1000,
+  maxAuthNetworkRetries = 2
 
 /**
  * Wait before retrying a request that got no response. The wait doubles with
@@ -127,6 +131,7 @@ export function getRetryDelay(retryCount: number, random = Math.random) {
 async function requestWithRetry<T>(
   requestOptions: RequestOptions & { url: string; allowNoResponse?: boolean },
   retryCount = 0,
+  retryOptions?: { maxRetries: number; signal: AbortSignal },
 ): Promise<T & ExtendedResponse> {
   try {
     if (requestOptions.json || requestOptions.responseType === 'json') {
@@ -192,7 +197,23 @@ async function requestWithRetry<T>(
     }
     return data
   } catch (e: any) {
-    if (!e.response && !requestOptions.allowNoResponse) {
+    if (
+      !e.response &&
+      retryOptions &&
+      retryCount >= retryOptions.maxRetries &&
+      !retryOptions.signal.aborted
+    ) {
+      throw new NetworkRetriesExhaustedError(
+        `Ring did not respond after ${retryCount + 1} attempts`,
+        { cause: e },
+      )
+    }
+    if (
+      !e.response &&
+      !requestOptions.allowNoResponse &&
+      (!retryOptions || retryCount < retryOptions.maxRetries) &&
+      !retryOptions?.signal.aborted
+    ) {
       const retryDelay = getRetryDelay(retryCount)
       if (retryCount > 0) {
         let detailedError = `Error: ${e.message}`
@@ -209,8 +230,14 @@ async function requestWithRetry<T>(
         logDebug(e)
       }
 
-      await delay(retryDelay)
-      return requestWithRetry(requestOptions, retryCount + 1)
+      if (retryOptions) {
+        await delayWithSignal(retryDelay, undefined, {
+          signal: retryOptions.signal,
+        })
+      } else {
+        await delay(retryDelay)
+      }
+      return requestWithRetry(requestOptions, retryCount + 1, retryOptions)
     }
     throw e
   }
@@ -264,12 +291,22 @@ export class RingRestClient {
   private authConfig
   private hardwareIdPromise
   private _authPromise: Promise<AuthTokenResponse> | undefined
+  private readonly authRetryController = new AbortController()
+  private closed = false
   private timeouts: ReturnType<typeof setTimeout>[] = []
+  private ensureOpen() {
+    if (this.closed) {
+      throw new Error('Ring client is disconnected')
+    }
+  }
   private clearPreviousAuth() {
     this._authPromise = undefined
   }
   private get authPromise() {
     if (!this._authPromise) {
+      if (this.closed) {
+        return Promise.reject(new Error('Ring client is disconnected'))
+      }
       const authPromise = this.getAuth().catch((error: unknown) => {
         if (this._authPromise === authPromise) {
           this.clearPreviousAuth()
@@ -280,6 +317,9 @@ export class RingRestClient {
 
       authPromise
         .then(({ expires_in }) => {
+          if (this.closed) {
+            return
+          }
           // clear the existing auth promise 1 minute before it expires
           const timeout = setTimeout(
             () => {
@@ -348,22 +388,32 @@ export class RingRestClient {
     const grantData = this.getGrantData(twoFactorAuthCode)
 
     try {
-      const hardwareId = await this.hardwareIdPromise,
-        response = await requestWithRetry<AuthTokenResponse>({
-          url: 'https://oauth.ring.com/oauth/token',
-          json: {
-            client_id: 'ring_official_android',
-            scope: 'client',
-            ...grantData,
+      const hardwareId = await this.hardwareIdPromise
+      this.ensureOpen()
+      const response = await requestWithRetry<AuthTokenResponse>(
+          {
+            url: 'https://oauth.ring.com/oauth/token',
+            json: {
+              client_id: 'ring_official_android',
+              scope: 'client',
+              ...grantData,
+            },
+            method: 'POST',
+            headers: {
+              '2fa-support': 'true',
+              '2fa-code': twoFactorAuthCode || '',
+              hardware_id: hardwareId,
+              'User-Agent': 'android:com.ringapp',
+            },
           },
-          method: 'POST',
-          headers: {
-            '2fa-support': 'true',
-            '2fa-code': twoFactorAuthCode || '',
-            hardware_id: hardwareId,
-            'User-Agent': 'android:com.ringapp',
-          },
-        }),
+          0,
+          grantData.refresh_token
+            ? {
+                maxRetries: maxAuthNetworkRetries,
+                signal: this.authRetryController.signal,
+              }
+            : undefined,
+        ),
         oldRefreshToken = this.refreshToken,
         newRefreshToken: unknown = (
           response as Partial<AuthTokenResponse> | null
@@ -415,9 +465,13 @@ export class RingRestClient {
           return this.getAuth()
         }
 
-        const status = response?.status ? ` (HTTP ${response.status})` : ''
+        const status = response?.status ? ` (HTTP ${response.status})` : '',
+          detail =
+            requestError instanceof NetworkRetriesExhaustedError
+              ? ` ${requestError.message}. Retry manually after checking the connection.`
+              : ''
         throw new Error(
-          `Failed to refresh Ring access token${status}. The existing refresh token has been kept.`,
+          `Failed to refresh Ring access token${status}. The existing refresh token has been kept.${detail}`,
           { cause: requestError },
         )
       }
@@ -500,16 +554,19 @@ export class RingRestClient {
   }
 
   getSession(): Promise<SessionResponse> {
-    return this.authPromise.then(async (authToken) => {
+    const authPromise = this.authPromise
+    return authPromise.then(async (authToken) => {
       try {
+        this.ensureOpen()
         const session = await this.fetchNewSession(authToken)
+        this.ensureOpen()
         this.onSession.next(session)
         return session
       } catch (e: any) {
         const response = (e as ResponseError).response || {}
 
         if (response.status === 401) {
-          await this.refreshAuth()
+          await this.refreshAuth(authPromise)
           return this.getSession()
         }
 
@@ -532,8 +589,10 @@ export class RingRestClient {
     })
   }
 
-  private async refreshAuth() {
-    this.clearPreviousAuth()
+  private async refreshAuth(rejectedAuth?: Promise<AuthTokenResponse>) {
+    if (!rejectedAuth || this._authPromise === rejectedAuth) {
+      this.clearPreviousAuth()
+    }
     await this.authPromise
   }
 
@@ -543,6 +602,9 @@ export class RingRestClient {
 
     sessionPromise
       .finally(() => {
+        if (this.closed) {
+          return
+        }
         // Refresh the session every 12 hours
         // This is needed to keep the session alive for users outside the US, due to Data Residency laws
         // We believe Ring is clearing the session info after ~24 hours, which breaks Push Notifications
@@ -568,10 +630,14 @@ export class RingRestClient {
     const hardwareId = await this.hardwareIdPromise,
       url = options.url! as string,
       initialSessionPromise = this.sessionPromise
+    let requestAuth: Promise<AuthTokenResponse> | undefined
 
     try {
+      this.ensureOpen()
       await initialSessionPromise
-      const authTokenResponse = await this.authPromise
+      requestAuth = this.authPromise
+      const authTokenResponse = await requestAuth
+      this.ensureOpen()
 
       return await requestWithRetry<T>({
         ...options,
@@ -586,7 +652,7 @@ export class RingRestClient {
       const response = (e as ResponseError).response || {}
 
       if (response.status === 401) {
-        await this.refreshAuth()
+        await this.refreshAuth(requestAuth)
         return this.request(options)
       }
 
@@ -663,6 +729,12 @@ export class RingRestClient {
 
   clearTimeouts() {
     this.timeouts.forEach(clearTimeout)
+  }
+
+  close() {
+    this.closed = true
+    this.authRetryController.abort()
+    this.clearTimeouts()
   }
 
   get _internalOnly_pushNotificationCredentials() {

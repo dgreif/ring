@@ -150,7 +150,7 @@ describe('RingApi device discovery from location endpoints', () => {
     await expect(api.getLocations()).rejects.toThrow('temporary failure')
     api.disconnect()
 
-    expect(restClient.clearTimeouts).toHaveBeenCalled()
+    expect(restClient.close).toHaveBeenCalled()
   })
 
   it('destroys its push receiver when disconnected', async () => {

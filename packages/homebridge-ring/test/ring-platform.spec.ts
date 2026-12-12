@@ -14,6 +14,7 @@ import {
 } from 'vitest'
 import type { RingDevice } from 'ring-client-api'
 import { RingApi, RingDeviceCategory, RingDeviceType } from 'ring-client-api'
+import { RingRestClient } from 'ring-client-api/rest-client'
 import type { API, Logging, PlatformAccessory as HBAccessory } from 'homebridge'
 import { RingPlatform } from '../ring-platform.ts'
 import {
@@ -498,10 +499,12 @@ describe('RingPlatform', () => {
     vi.useFakeTimers()
     const platform = createPlatform()
     getLocations.mockImplementationOnce(function (this: RingApi) {
+      this.restClient.refreshToken = 'first-rotated-token'
       this.restClient.onRefreshTokenUpdated.next({
         oldRefreshToken: 'old-token',
         newRefreshToken: 'first-rotated-token',
       })
+      this.restClient.refreshToken = 'rotated-token'
       this.restClient.onRefreshTokenUpdated.next({
         oldRefreshToken: 'first-rotated-token',
         newRefreshToken: 'rotated-token',
@@ -530,12 +533,123 @@ describe('RingPlatform', () => {
     homebridge.emit('shutdown')
   })
 
+  it('shares pending OAuth across discovery retries and persists the late rotation', async () => {
+    let firstAuth: ReturnType<RingRestClient['getCurrentAuth']> | undefined
+    const pending = Promise.withResolvers<void>(),
+      platform = createPlatform(),
+      getAuth = vi
+        .spyOn(RingRestClient.prototype, 'getAuth')
+        .mockImplementation(async function (this: RingRestClient) {
+          await pending.promise
+          const oldRefreshToken = this.refreshToken
+          this.refreshToken = 'rotated-token'
+          this.onRefreshTokenUpdated.next({
+            oldRefreshToken,
+            newRefreshToken: this.refreshToken,
+          })
+          return {
+            access_token: 'access-token',
+            expires_in: 3600,
+            refresh_token: this.refreshToken,
+            scope: 'client',
+            token_type: 'Bearer',
+          }
+        })
+    getLocations
+      .mockImplementationOnce(function (this: RingApi) {
+        firstAuth = this.restClient.getCurrentAuth()
+        throw transientHttpError()
+      })
+      .mockImplementationOnce(async function (this: RingApi) {
+        await this.restClient.getCurrentAuth()
+        return locations as any
+      })
+
+    await expect(platform.connectToApi()).rejects.toThrow('Ring request failed')
+    const retry = platform.connectToApi()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(getAuth).toHaveBeenCalledTimes(1)
+    expect((getLocations.mock.contexts[0] as RingApi).restClient).toBe(
+      (getLocations.mock.contexts[1] as RingApi).restClient,
+    )
+    pending.resolve()
+    await Promise.all([firstAuth, retry])
+    expect(platform.config.refreshToken).toBe('rotated-token')
+    expect(readFileSync(configPath, 'utf8')).toBe(
+      '{"refreshToken":"rotated-token"}',
+    )
+    homebridge.emit('shutdown')
+  })
+
+  it('closes the shared REST client on shutdown between retry attempts', async () => {
+    vi.useFakeTimers()
+    getLocations.mockRejectedValueOnce(transientHttpError())
+    createPlatform()
+    homebridge.emit('didFinishLaunching')
+    await vi.waitFor(() =>
+      expect(log.info).toHaveBeenCalledWith(
+        'Retrying connection to Ring in 5 seconds',
+      ),
+    )
+    const restClient = (getLocations.mock.contexts[0] as RingApi).restClient,
+      close = vi.spyOn(restClient, 'close')
+
+    homebridge.emit('shutdown')
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(getLocations).toHaveBeenCalledTimes(1)
+  })
+
+  it('persists push credentials from the shared client after retry', async () => {
+    const token = Buffer.from(
+        JSON.stringify({ rt: 'refresh-token', hid: 'hardware-id' }),
+      ).toString('base64'),
+      credentials = {
+        fcm: {
+          token: 'fcm-token',
+          installation: {
+            token: 'installation',
+            createdAt: 0,
+            expiresIn: 100,
+            refreshToken: 'refresh',
+            fid: 'fid',
+          },
+        },
+        gcm: {
+          androidId: 'id',
+          securityToken: 'security',
+          appId: 'app',
+          token: 'gcm',
+        },
+        keys: { privateKey: 'private', publicKey: 'public', authSecret: 'key' },
+        config: { projectId: 'project', vapidKey: 'vapid', bundleId: 'ring' },
+      }
+    writeFileSync(configPath, JSON.stringify({ refreshToken: token }))
+    const platform = createPlatform({ refreshToken: token })
+    getLocations.mockRejectedValueOnce(transientHttpError())
+
+    await expect(platform.connectToApi()).rejects.toThrow('Ring request failed')
+    await platform.connectToApi()
+    const restClient = (getLocations.mock.contexts[1] as RingApi).restClient
+    restClient._internalOnly_pushNotificationCredentials = credentials
+
+    const persistedToken = JSON.parse(
+      readFileSync(configPath, 'utf8'),
+    ).refreshToken
+    expect(platform.config.refreshToken).toBe(persistedToken)
+    expect(
+      JSON.parse(Buffer.from(persistedToken, 'base64').toString()),
+    ).toEqual({ rt: 'refresh-token', hid: 'hardware-id', pnc: credentials })
+    homebridge.emit('shutdown')
+  })
+
   it('continues retrying with a rotated token when persistence fails', async () => {
     vi.useFakeTimers()
     const platform = createPlatform()
     rmSync(configPath)
     getLocations
       .mockImplementationOnce(function (this: RingApi) {
+        this.restClient.refreshToken = 'first-rotated-token'
         this.restClient.onRefreshTokenUpdated.next({
           oldRefreshToken: 'old-token',
           newRefreshToken: 'first-rotated-token',
@@ -543,6 +657,7 @@ describe('RingPlatform', () => {
         throw transientHttpError()
       })
       .mockImplementationOnce(function (this: RingApi) {
+        this.restClient.refreshToken = 'rotated-token'
         this.restClient.onRefreshTokenUpdated.next({
           oldRefreshToken: 'first-rotated-token',
           newRefreshToken: 'rotated-token',
@@ -575,7 +690,7 @@ describe('RingPlatform', () => {
     expect(platform.config.refreshToken).toBe('rotated-token')
     expect(
       (getLocations.mock.contexts[1] as RingApi).restClient.refreshToken,
-    ).toBe('first-rotated-token')
+    ).toBe('rotated-token')
     homebridge.emit('shutdown')
   })
 })

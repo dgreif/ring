@@ -67,11 +67,14 @@ export class RingApi extends Subscribed {
   private pushReceiver?: PushReceiver
   private disconnected = false
 
-  constructor(options: RingApiOptions & RefreshTokenAuth) {
+  constructor(
+    options: RingApiOptions & RefreshTokenAuth,
+    restClient?: RingRestClient,
+  ) {
     super()
 
     this.options = options
-    this.restClient = new RingRestClient(this.options)
+    this.restClient = restClient ?? new RingRestClient(this.options)
     this.onRefreshTokenUpdated =
       this.restClient.onRefreshTokenUpdated.asObservable()
 
@@ -581,7 +584,7 @@ export class RingApi extends Subscribed {
     })
   }
 
-  disconnect() {
+  disconnect({ preserveRestClient = false } = {}) {
     this.disconnected = true
     if (this.pushReceiver) {
       destroyPushReceiver(this.pushReceiver)
@@ -598,7 +601,9 @@ export class RingApi extends Subscribed {
         })
     }
 
-    this.restClient.clearTimeouts()
+    if (!preserveRestClient) {
+      this.restClient.close()
+    }
     clearTimeouts()
   }
 }

@@ -38,8 +38,11 @@ import { Outlet } from './outlet.ts'
 import { Switch } from './switch.ts'
 import { Camera } from './camera.ts'
 import { PanicButtons } from './panic-buttons.ts'
-import type { RefreshTokenAuth } from 'ring-client-api/rest-client'
-import { logInfo, useLogger } from 'ring-client-api/util'
+import type {
+  RefreshTokenAuth,
+  RingRestClient,
+} from 'ring-client-api/rest-client'
+import { clearTimeouts, logInfo, useLogger } from 'ring-client-api/util'
 import type { BaseAccessory } from './base-accessory.ts'
 import { FloodFreezeSensor } from './flood-freeze-sensor.ts'
 import { FreezeSensor } from './freeze-sensor.ts'
@@ -177,6 +180,7 @@ export class RingPlatform implements DynamicPlatformPlugin {
   private connectionRetryTimeout?: ReturnType<typeof setTimeout>
   private connectionPromise?: Promise<void>
   private activeRingApi?: RingApi
+  private restClient?: RingRestClient
   private isShuttingDown = false
   private isConnected = false
   private lastPersistedRefreshToken?: string
@@ -278,7 +282,12 @@ export class RingPlatform implements DynamicPlatformPlugin {
 
     const ringApi = this.activeRingApi
     this.activeRingApi = undefined
-    ringApi?.disconnect()
+    if (ringApi) {
+      ringApi.disconnect()
+    } else if (this.restClient) {
+      this.restClient.close()
+      clearTimeouts()
+    }
   }
 
   private isConnectionActive(ringApi: RingApi) {
@@ -351,13 +360,19 @@ export class RingPlatform implements DynamicPlatformPlugin {
     }
 
     const { api, config } = this,
-      ringApi = new RingApi({
-        controlCenterDisplayName,
-        ...config,
-        systemId: getSystemId(api.user.storagePath()),
-      })
+      ringApi = new RingApi(
+        {
+          controlCenterDisplayName,
+          ...config,
+          systemId: getSystemId(api.user.storagePath()),
+        },
+        this.restClient,
+      )
     this.activeRingApi = ringApi
-    this.persistRefreshTokens(ringApi)
+    if (!this.restClient) {
+      this.restClient = ringApi.restClient
+      this.persistRefreshTokens(ringApi)
+    }
 
     const connectionPromise = this.configureAccessories(ringApi)
       .then(() => {
@@ -368,7 +383,7 @@ export class RingPlatform implements DynamicPlatformPlugin {
       .catch((e) => {
         if (this.activeRingApi === ringApi) {
           this.activeRingApi = undefined
-          ringApi.disconnect()
+          ringApi.disconnect({ preserveRestClient: true })
         }
         throw e
       })

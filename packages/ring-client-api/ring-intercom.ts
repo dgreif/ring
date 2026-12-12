@@ -17,12 +17,14 @@ export class RingIntercom {
   onUnlocked = new Subject<void>()
   private initialData
   private restClient
+  private dingEventsEnabled
 
   constructor(initialData: IntercomHandsetData, restClient: RingRestClient) {
     this.initialData = initialData
     this.restClient = restClient
     this.id = initialData.id
     this.deviceType = initialData.kind
+    this.dingEventsEnabled = initialData.subscribed
     this.onData = new BehaviorSubject<IntercomHandsetData>(this.initialData)
 
     this.onBatteryLevel = this.onData.pipe(
@@ -64,6 +66,10 @@ export class RingIntercom {
     return getBatteryLevel(this.data)
   }
 
+  get shouldSubscribeToDingEvents() {
+    return this.dingEventsEnabled
+  }
+
   unlock() {
     return this.restClient.request<unknown>({
       method: 'PUT',
@@ -87,6 +93,7 @@ export class RingIntercom {
   }
 
   subscribeToDingEvents() {
+    this.dingEventsEnabled = true
     return this.restClient.request({
       method: 'POST',
       url: this.doorbotUrl('subscribe'),
@@ -94,6 +101,7 @@ export class RingIntercom {
   }
 
   unsubscribeFromDingEvents() {
+    this.dingEventsEnabled = false
     return this.restClient.request({
       method: 'POST',
       url: this.doorbotUrl('unsubscribe'),

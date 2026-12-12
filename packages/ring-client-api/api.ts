@@ -18,11 +18,14 @@ import { PushNotificationAction, RingDeviceType } from './ring-types.ts'
 import type { AnyCameraData } from './ring-camera.ts'
 import { RingCamera } from './ring-camera.ts'
 import { RingChime } from './ring-chime.ts'
-import { combineLatest, EMPTY, merge, Subject } from 'rxjs'
+import { combineLatest, EMPTY, from, merge, Subject } from 'rxjs'
 import {
+  catchError,
+  concatMap,
   debounceTime,
   startWith,
   switchMap,
+  tap,
   throttleTime,
 } from 'rxjs/operators'
 import {
@@ -269,31 +272,69 @@ export class RingApi extends Subscribed {
       onPushNotificationToken.next(newCredentials.fcm.token)
     })
 
+    let registeredToken: string | undefined
     this.addSubscriptions(
       combineLatest([
         onPushNotificationToken,
         this.restClient.onSession.pipe(startWith(undefined)), // combined but not used here, just to trigger another request when session is updated
-      ]).subscribe(async ([token]) => {
-        try {
-          await this.restClient.request({
-            url: clientApi('device'),
-            method: 'PATCH',
-            json: {
-              device: {
-                metadata: {
-                  ...this.restClient.baseSessionMetadata,
-                  pn_dict_version: '2.0.0',
-                  pn_service: 'fcm',
+      ])
+        .pipe(
+          concatMap(([token]) =>
+            from(
+              this.restClient.request({
+                url: clientApi('device'),
+                method: 'PATCH',
+                json: {
+                  device: {
+                    metadata: {
+                      ...this.restClient.baseSessionMetadata,
+                      pn_dict_version: '2.0.0',
+                      pn_service: 'fcm',
+                    },
+                    os: 'android',
+                    push_notification_token: token,
+                  },
                 },
-                os: 'android',
-                push_notification_token: token,
-              },
-            },
-          })
-        } catch (e) {
-          logError(e)
-        }
-      }),
+              }),
+            ).pipe(
+              catchError((e) => {
+                logError(e)
+                return EMPTY
+              }),
+              concatMap(() => {
+                if (token === registeredToken) {
+                  return EMPTY
+                }
+
+                const subscriptions = [
+                  ...cameras.flatMap((camera) => [
+                    camera.subscribeToDingEvents(),
+                    camera.subscribeToMotionEvents(),
+                  ]),
+                  ...intercoms
+                    .filter((intercom) => intercom.shouldSubscribeToDingEvents)
+                    .map((intercom) => intercom.subscribeToDingEvents()),
+                ]
+
+                return from(Promise.allSettled(subscriptions)).pipe(
+                  tap((results) => {
+                    let allSucceeded = true
+                    results.forEach((result) => {
+                      if (result.status === 'rejected') {
+                        allSucceeded = false
+                        logError(result.reason)
+                      }
+                    })
+                    if (allSucceeded) {
+                      registeredToken = token
+                    }
+                  }),
+                )
+              }),
+            ),
+          ),
+        )
+        .subscribe(),
     )
 
     pushReceiver.on('ON_DISCONNECT', () => {

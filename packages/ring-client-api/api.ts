@@ -268,7 +268,8 @@ export class RingApi extends Subscribed {
         devicesById[id]?.processPushNotification(notification)
       },
       onPushNotificationToken = new Subject<string>(),
-      registerIfNeeded = pushReceiver.registerIfNeeded.bind(pushReceiver)
+      registerIfNeeded = pushReceiver.registerIfNeeded.bind(pushReceiver),
+      connect = pushReceiver.connect.bind(pushReceiver)
 
     // connect() awaits this public method before opening its socket. Guard the
     // registration boundary because destroy() cannot cancel an in-flight one.
@@ -286,6 +287,17 @@ export class RingApi extends Subscribed {
             destroyPushReceiver(pushReceiver)
           }
         })
+      }
+    }
+    // The receiver's own reconnect timeout calls connect() without handling a
+    // rejection. Swallow only our expected shutdown cancellation there.
+    pushReceiver.connect = async () => {
+      try {
+        await connect()
+      } catch (error) {
+        if (!(error instanceof PushRegistrationCancelled)) {
+          throw error
+        }
       }
     }
 

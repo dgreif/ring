@@ -57,16 +57,6 @@ function fakeLocation(devices: RingDevice[], { supportsModes = false } = {}) {
   }
 }
 
-function deferred<T>() {
-  let resolve!: (value: T) => void, reject!: (error: Error) => void
-  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
-    resolve = resolvePromise
-    reject = rejectPromise
-  })
-
-  return { promise, resolve, reject }
-}
-
 function transientHttpError() {
   return new Error('Ring request failed', {
     cause: Object.assign(new Error('Service unavailable'), {
@@ -251,7 +241,8 @@ describe('RingPlatform', () => {
   })
 
   it('does not configure accessories when discovery finishes after shutdown', async () => {
-    const locationsResult = deferred<ReturnType<typeof fakeLocation>[]>(),
+    const locationsResult =
+        Promise.withResolvers<ReturnType<typeof fakeLocation>[]>(),
       location = fakeLocation([contact()]),
       disconnect = vi.spyOn(RingApi.prototype, 'disconnect')
     createPlatform()
@@ -273,7 +264,8 @@ describe('RingPlatform', () => {
 
   it('does not retry after an in-flight request fails during shutdown', async () => {
     vi.useFakeTimers()
-    const locationsResult = deferred<ReturnType<typeof fakeLocation>[]>()
+    const locationsResult =
+      Promise.withResolvers<ReturnType<typeof fakeLocation>[]>()
     createPlatform()
     getLocations.mockReturnValue(locationsResult.promise as any)
 
@@ -295,7 +287,7 @@ describe('RingPlatform', () => {
     vi.useFakeTimers()
     const locationOne = fakeLocation([contact()]),
       locationTwo = fakeLocation([outlet()]),
-      devicesResult = deferred<RingDevice[]>(),
+      devicesResult = Promise.withResolvers<RingDevice[]>(),
       disconnect = vi.spyOn(RingApi.prototype, 'disconnect')
     createPlatform()
     locationTwo.getDevices
@@ -406,7 +398,8 @@ describe('RingPlatform', () => {
   })
 
   it('persists an in-flight OAuth rotation that completes after shutdown', async () => {
-    const locationsResult = deferred<ReturnType<typeof fakeLocation>[]>(),
+    const locationsResult =
+        Promise.withResolvers<ReturnType<typeof fakeLocation>[]>(),
       platform = createPlatform()
     getLocations.mockReturnValue(locationsResult.promise as any)
 

@@ -118,8 +118,7 @@ it('handles shutdown cancellation from the receiver reconnect timer', async () =
         vapidKey: '',
       },
     },
-    sockets: Array<EventEmitter & Record<string, ReturnType<typeof vi.fn>>> =
-      [],
+    sockets: EventEmitter[] = [],
     socketConstructor = vi.spyOn(tls, 'TLSSocket').mockImplementation(
       class extends EventEmitter {
         setKeepAlive = vi.fn()

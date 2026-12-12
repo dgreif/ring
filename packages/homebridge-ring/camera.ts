@@ -226,6 +226,14 @@ export class Camera extends BaseDataAccessory<RingCamera> {
     eventDescription: string,
     characteristicValue: T,
   ) {
+    if (this.config.enableRichNotifications === false) {
+      logInfo(
+        this.device.name +
+          ` ${eventDescription}. Sending event to HomeKit without loading a snapshot`,
+      )
+      return characteristicValue
+    }
+
     let imageUuid = this.device.latestNotificationSnapshotUuid
 
     /**

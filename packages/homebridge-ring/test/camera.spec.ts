@@ -66,12 +66,55 @@ describe('Camera', () => {
     expect(motion.value).toBe(false)
 
     // Avoid snapshot load hanging: patch cameraSource.loadSnapshot
-    ;(accessory as any).cameraSource.loadSnapshot = vi.fn(() =>
-      Promise.resolve(),
-    )
+    const loadSnapshot = vi.fn(() => Promise.resolve())
+    Object.defineProperty(accessory, 'cameraSource', {
+      value: { loadSnapshot },
+    })
 
     device.onMotionDetected.next(true)
     await vi.waitFor(() => expect(motion.value).toBe(true))
+    expect(loadSnapshot).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends camera events without loading snapshots when rich notifications are disabled', async () => {
+    const device = Object.assign(mockRingCamera(), {
+        isDoorbot: true,
+        latestNotificationSnapshotUuid: 'snapshot-uuid',
+      }),
+      { platformAccessory, accessory } = initAccessory(
+        Camera,
+        device,
+        'Front Door',
+        'camera-no-rich-notifications',
+        { ...emptyConfig, enableRichNotifications: false },
+      ),
+      motion = getCharacteristic(
+        platformAccessory,
+        hap.Service.MotionSensor,
+        hap.Characteristic.MotionDetected,
+      ),
+      loadSnapshot = vi.fn(() => Promise.resolve())
+
+    Object.defineProperty(accessory, 'cameraSource', {
+      value: { loadSnapshot },
+    })
+
+    device.onMotionDetected.next(true)
+    await vi.waitFor(() => expect(motion.value).toBe(true))
+
+    const doorbell = getCharacteristic(
+      platformAccessory,
+      hap.Service.Doorbell,
+      hap.Characteristic.ProgrammableSwitchEvent,
+    )
+    device.onDoorbellPressed.next(null)
+    await vi.waitFor(() =>
+      expect(doorbell.value).toBe(
+        hap.Characteristic.ProgrammableSwitchEvent.SINGLE_PRESS,
+      ),
+    )
+
+    expect(loadSnapshot).not.toHaveBeenCalled()
   })
 
   it('holds the light target for 30s so stale polls do not flip it back', async () => {

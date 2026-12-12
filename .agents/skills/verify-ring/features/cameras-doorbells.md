@@ -9,6 +9,7 @@ chime controls where the hardware supports them.
 - `cam-motion` shows `<Camera>/MotionSensor/MotionDetected` from motion pushes. Hidden by `hideCameraMotionSensor`.
 - `cam-ding` fires `Front Door/Doorbell/ProgrammableSwitchEvent` from ding pushes.
 - `cam-ding-switch` fires `Front Door/StatelessProgrammableSwitch/ProgrammableSwitchEvent` from the same push, for automations. Hidden by `hideDoorbellSwitch`.
+- `enableRichNotifications` controls whether a fresh snapshot is loaded before sending motion and doorbell events to HomeKit. Set it to `false` to send events without waiting for a new snapshot; HomeKit may show a cached image or no image.
 - `cam-light` switches `Garage Cam/Lightbulb/On` with `PUT /clients_api/doorbots/<id>/floodlight_light_on|off`. Hidden by `hideCameraLight`.
 - `cam-siren` switches `Garage Cam/Garage Cam Siren/On` with `PUT .../siren_on|off`. Hidden by `hideCameraSirenSwitch`.
 - `cam-in-home` switches the doorbell's mechanical or digital chime with `Front Door/Front Door In-Home Doorbell/On`, sending `PUT /clients_api/doorbots/<id> {doorbot:{settings:{chime_settings:{enable}}}}`. Hidden by `hideInHomeDoorbellSwitch`.
@@ -42,6 +43,7 @@ Preconditions:
 - **Doorbell press.** Someone rings Front Door. Run `$R emit ding "Front Door"`. It returns `observed` with `Front Door/Doorbell/ProgrammableSwitchEvent` `SINGLE_PRESS`, and events show a `snapshot` for camera 1001.
 - **Doorbell press with a zero snapshot uuid.** Ring sometimes sends an all-zero placeholder `snapshot_uuid`. Run `$R emit ding "Front Door" --snapshot-uuid 00000000000000000000000000000000`. It returns `observed` with `SINGLE_PRESS`, events show a `snapshot` for camera 1001 with no `uuid`, and `$R logs --grep "uuid is zero"` finds nothing.
 - **Motion.** Someone walks past Garage Cam. Run `$R emit motion "Garage Cam" --subtype human`. It returns `observed` with `MotionDetected` `1`. Run `$R wait "Garage Cam/MotionDetected" false --timeout 90` before the next motion.
+- **Fast camera events without rich snapshots.** Launch with `$R launch fake --restart --platform-config '{"enableRichNotifications":false}'`, then emit a ding or motion. HomeKit observes the event without a fresh snapshot request; `ring-state --section events` should contain no event snapshot request.
 - **Light from the Ring app.** Run `$R emit camera-update "Garage Cam" '{"led_status":"on"}'` then `$R wait "Garage Cam/Lightbulb/On" true --timeout 15`. The wait returns `1` after the next poll.
 - **Light from HomeKit.** Tap the light on, then off. Run `$R set "Garage Cam/Lightbulb/On" true`, then `false`. Events show `camera-light {state:"on"}` then `{state:"off"}`.
 - **Siren.** Flip the siren on, then off. Run `$R set "Garage Cam/Garage Cam Siren/On" true`, then `false`. Events show `siren {state:"on"}` then `{state:"off"}`.

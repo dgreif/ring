@@ -82,6 +82,11 @@
         "type": "boolean",
         "description": "Causes snapshots for battery cameras to be fetched at a minimum 10 minute interval to avoid draining the battery.  This is useful if have the Home app open constantly, causing frequent snapshot requests."
       },
+      "enableRichNotifications": {
+        "title": "Rich Camera Notifications",
+        "type": "boolean",
+        "description": "Loads a fresh snapshot before sending camera motion and doorbell events to HomeKit. Disable to send events sooner without waiting for a fresh snapshot."
+      },
       "beamDurationSeconds": {
         "title": "Ring Smart Lighting Timer",
         "type": "integer",
@@ -163,6 +168,7 @@
         "showPanicButtons",
         "nightModeBypassFor",
         "avoidSnapshotBatteryDrain",
+        "enableRichNotifications",
         "beamDurationSeconds",
         "debug",
         "disableLogs",

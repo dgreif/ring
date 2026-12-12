@@ -22,6 +22,7 @@ export interface RingPlatformConfig extends RingApiOptions {
   nightModeBypassFor: AlarmMode
   onlyDeviceTypes?: string[]
   showPanicButtons?: boolean
+  enableRichNotifications?: boolean
   disableLogs?: boolean
 }
 

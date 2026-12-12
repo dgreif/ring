@@ -109,13 +109,13 @@ async function responseToError(response: Response) {
 }
 
 const retryDelayStartMs = 5000,
-  retryDelayMaxMs = 5 * 60 * 1000
+  retryDelayMaxMs = 60 * 1000
 
 /**
  * Wait before retrying a request that got no response. The wait doubles with
- * each retry up to five minutes including jitter. Jitter spreads retries over
- * +/-20% of the base wait, limited to five minutes, so requests that failed
- * together do not all retry together.
+ * each retry up to 60 seconds including jitter. At the cap, jitter spreads
+ * retries between 48 and 60 seconds so requests that failed together do not
+ * all retry together.
  */
 export function getRetryDelay(retryCount: number, random = Math.random) {
   const wait = Math.min(retryDelayStartMs * 2 ** retryCount, retryDelayMaxMs),

@@ -104,6 +104,27 @@ describe('Camera', () => {
     }
   })
 
+  it('restores the reported light state when the command fails', async () => {
+    const device = mockRingCamera({ led_status: 'off' }),
+      { platformAccessory } = initAccessory(
+        Camera,
+        device,
+        'Garage Cam',
+        'camera-rollback',
+      ),
+      light = getCharacteristic(
+        platformAccessory,
+        hap.Service.Lightbulb,
+        hap.Characteristic.On,
+      )
+
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    device.setLight.mockRejectedValueOnce(new Error('Ring said no'))
+
+    await light.setValue(true)
+    await vi.waitFor(() => expect(light.value).toBe(false))
+  })
+
   it('GET returns the cached value and requests a fresh update', async () => {
     const device = mockRingCamera({ led_status: 'on' }),
       { platformAccessory } = initAccessory(

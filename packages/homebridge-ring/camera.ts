@@ -130,7 +130,10 @@ export class Camera extends BaseDataAccessory<RingCamera> {
         setValue: (value: boolean) => {
           // Allow 30 seconds for the light value to update in our status updates from Ring
           lightTargetTimer.setTarget(value, 30000)
-          return device.setLight(value)
+          return device.setLight(value).catch((e) => {
+            lightTargetTimer.reset()
+            throw e
+          })
         },
         requestUpdate: () => device.requestUpdate(),
       })

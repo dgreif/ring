@@ -17,12 +17,15 @@ export class RingIntercom {
   onUnlocked = new Subject<void>()
   private initialData
   private restClient
+  private dingEventsEnabled
+  private dingEventsRequest: Promise<unknown> = Promise.resolve()
 
   constructor(initialData: IntercomHandsetData, restClient: RingRestClient) {
     this.initialData = initialData
     this.restClient = restClient
     this.id = initialData.id
     this.deviceType = initialData.kind
+    this.dingEventsEnabled = initialData.subscribed
     this.onData = new BehaviorSubject<IntercomHandsetData>(this.initialData)
 
     this.onBatteryLevel = this.onData.pipe(
@@ -64,6 +67,10 @@ export class RingIntercom {
     return getBatteryLevel(this.data)
   }
 
+  get shouldSubscribeToDingEvents() {
+    return this.dingEventsEnabled
+  }
+
   unlock() {
     return this.restClient.request<unknown>({
       method: 'PUT',
@@ -86,18 +93,24 @@ export class RingIntercom {
     return clientApi(`doorbots/${this.id}/${path}`)
   }
 
+  private setDingEventsEnabled(enabled: boolean) {
+    this.dingEventsEnabled = enabled
+    const request = this.dingEventsRequest.then(() =>
+      this.restClient.request({
+        method: 'POST',
+        url: this.doorbotUrl(enabled ? 'subscribe' : 'unsubscribe'),
+      }),
+    )
+    this.dingEventsRequest = request.catch(() => {})
+    return request
+  }
+
   subscribeToDingEvents() {
-    return this.restClient.request({
-      method: 'POST',
-      url: this.doorbotUrl('subscribe'),
-    })
+    return this.setDingEventsEnabled(true)
   }
 
   unsubscribeFromDingEvents() {
-    return this.restClient.request({
-      method: 'POST',
-      url: this.doorbotUrl('unsubscribe'),
-    })
+    return this.setDingEventsEnabled(false)
   }
 
   processPushNotification(notification: PushNotification) {

@@ -70,17 +70,6 @@ export const pluginName = 'homebridge-ring'
 const initialConnectionRetryDelay = 5000,
   maxConnectionRetryDelay = 5 * 60 * 1000
 
-function isRingUnreachableError(e: any) {
-  return (
-    /ENOTFOUND|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|Response code 5\d\d/.test(
-      `${String(e?.message ?? e)} ${e?.code ?? ''} ${e?.cause?.code ?? ''}`,
-    ) ||
-    /^5\d\d$/.test(
-      String(e?.response?.statusCode ?? e?.response?.status ?? e?.status ?? ''),
-    )
-  )
-}
-
 function isTransientConnectionError(error: unknown) {
   const seen = new Set<object>()
   let current = error
@@ -262,7 +251,8 @@ export class RingPlatform implements DynamicPlatformPlugin {
         }
       })
       .catch((e) => {
-        this.handleConnectError(e)
+        this.log.error('Error connecting to API')
+        this.log.error(e)
 
         if (this.isShuttingDown || !isTransientConnectionError(e)) {
           return
@@ -302,24 +292,6 @@ export class RingPlatform implements DynamicPlatformPlugin {
 
   private isConnectionActive(ringApi: RingApi) {
     return !this.isShuttingDown && this.activeRingApi === ringApi
-  }
-
-  private handleConnectError(e: any) {
-    const message = String(e?.message ?? e)
-    if (/refresh token is not valid|corrupted/i.test(message)) {
-      this.log.error(
-        'Ring rejected the saved refresh token. Open the Ring plugin settings in Homebridge, click "Generate New Refresh Token", save, and restart Homebridge. See https://github.com/dgreif/ring/wiki/Refresh-Tokens',
-      )
-      return
-    }
-    if (isRingUnreachableError(e)) {
-      this.log.error(
-        'Ring could not be reached; Homebridge will retry temporary connection failures automatically.',
-      )
-      return
-    }
-    this.log.error('Error connecting to API')
-    this.log.error(e)
   }
 
   private persistRefreshTokens(ringApi: RingApi) {
@@ -533,25 +505,15 @@ export class RingPlatform implements DynamicPlatformPlugin {
           const uuid = hap.uuid.generate(debugPrefix + id),
             displayName = debugPrefix + name
 
-          if (!AccessoryClass) {
-            if (!ignoreHiddenDeviceTypes.includes(deviceType)) {
-              logInfo(
-                `Hidden accessory ${uuid} ${deviceType} ${displayName}: not supported by this plugin`,
-              )
-            }
-            return
-          }
-
           if (
+            !AccessoryClass ||
             (config.hideLightGroups &&
               deviceType === RingDeviceType.BeamsLightGroupSwitch) ||
             hideDeviceIds.includes(uuid) ||
             (onlyDeviceTypes && !onlyDeviceTypes.includes(deviceType))
           ) {
             if (!ignoreHiddenDeviceTypes.includes(deviceType)) {
-              logInfo(
-                `Hidden accessory ${uuid} ${deviceType} ${displayName}: hidden by your settings (hideDeviceIds / onlyDeviceTypes / hideLightGroups)`,
-              )
+              logInfo(`Hidden accessory ${uuid} ${deviceType} ${displayName}`)
             }
             return
           }
@@ -577,9 +539,6 @@ export class RingPlatform implements DynamicPlatformPlugin {
               if (isCamera) {
                 logInfo(
                   `Configured camera ${uuid} ${deviceType} ${displayName}`,
-                )
-                logInfo(
-                  `Camera ${displayName} is a separate accessory. In the Home app, add it with the Homebridge setup code (Add Accessory, then More options).`,
                 )
                 externalAccessories.push(accessory)
               } else {

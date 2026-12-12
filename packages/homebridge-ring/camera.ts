@@ -37,20 +37,7 @@ export class Camera extends BaseDataAccessory<RingCamera> {
     }
 
     const { Characteristic, Service } = hap,
-      { ChargingState, StatusLowBattery } = Characteristic,
-      override = config.cameraOverrides?.find(
-        (o) =>
-          o.deviceId === accessory.UUID || o.deviceId === String(device.id),
-      ),
-      hideMotionSensor =
-        override?.hideMotionSensor ?? config.hideCameraMotionSensor,
-      hideDoorbellSwitch =
-        override?.hideDoorbellSwitch ?? config.hideDoorbellSwitch,
-      hideLight = override?.hideLight ?? config.hideCameraLight,
-      hideSirenSwitch =
-        override?.hideSirenSwitch ?? config.hideCameraSirenSwitch,
-      hideInHomeDoorbellSwitch =
-        override?.hideInHomeDoorbellSwitch ?? config.hideInHomeDoorbellSwitch
+      { ChargingState, StatusLowBattery } = Characteristic
 
     accessory.configureController(this.cameraSource.controller)
 
@@ -66,7 +53,7 @@ export class Camera extends BaseDataAccessory<RingCamera> {
       getValue: () => false,
     })
 
-    if (!hideMotionSensor) {
+    if (!config.hideCameraMotionSensor) {
       this.registerObservableCharacteristic({
         characteristicType: Characteristic.MotionDetected,
         serviceType: Service.MotionSensor,
@@ -97,7 +84,7 @@ export class Camera extends BaseDataAccessory<RingCamera> {
         ),
       })
 
-      if (!hideDoorbellSwitch) {
+      if (!config.hideDoorbellSwitch) {
         this.registerObservableCharacteristic({
           characteristicType: Characteristic.ProgrammableSwitchEvent,
           serviceType: Service.StatelessProgrammableSwitch,
@@ -115,7 +102,7 @@ export class Camera extends BaseDataAccessory<RingCamera> {
       }
     }
 
-    if (device.hasLight && !hideLight) {
+    if (device.hasLight && !config.hideCameraLight) {
       const lightTargetTimer = new TargetValueTimer<boolean>()
       let lightTargetRequestId = 0
       this.registerCharacteristic({
@@ -143,7 +130,7 @@ export class Camera extends BaseDataAccessory<RingCamera> {
       })
     }
 
-    if (device.hasSiren && !hideSirenSwitch) {
+    if (device.hasSiren && !config.hideCameraSirenSwitch) {
       this.registerCharacteristic({
         characteristicType: Characteristic.On,
         serviceType: Service.Switch,
@@ -159,7 +146,7 @@ export class Camera extends BaseDataAccessory<RingCamera> {
       })
     }
 
-    if (device.hasInHomeDoorbell && !hideInHomeDoorbellSwitch) {
+    if (device.hasInHomeDoorbell && !config.hideInHomeDoorbellSwitch) {
       this.device.onInHomeDoorbellStatus.subscribe(
         (data: boolean | undefined) => {
           this.inHomeDoorbellStatus = data

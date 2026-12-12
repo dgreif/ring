@@ -13,12 +13,7 @@ import {
   type MockInstance,
 } from 'vitest'
 import type { RingDevice } from 'ring-client-api'
-import {
-  RingApi,
-  RingCamera,
-  RingDeviceCategory,
-  RingDeviceType,
-} from 'ring-client-api'
+import { RingApi, RingDeviceCategory, RingDeviceType } from 'ring-client-api'
 import { RingRestClient } from 'ring-client-api/rest-client'
 import type { API, Logging, PlatformAccessory as HBAccessory } from 'homebridge'
 import { RingPlatform } from '../ring-platform.ts'
@@ -27,7 +22,6 @@ import {
   createRingDevice,
   hap,
   mockLocation,
-  mockRingCamera,
   PlatformAccessory,
 } from './harness.ts'
 
@@ -137,20 +131,6 @@ describe('RingPlatform', () => {
     expect(RingApi.prototype.getLocations).not.toHaveBeenCalled()
   })
 
-  it('logs one plain instruction when Ring rejects the saved token', async () => {
-    getLocations.mockRejectedValue(
-      new Error('Refresh token is not valid. Unable to authenticate'),
-    )
-    createPlatform()
-    homebridge.emit('didFinishLaunching')
-    await vi.waitFor(() => expect(log.error).toHaveBeenCalled())
-
-    expect(log.error).toHaveBeenCalledTimes(1)
-    expect(log.error).toHaveBeenCalledWith(
-      expect.stringContaining('Generate New Refresh Token'),
-    )
-  })
-
   it('connects on didFinishLaunching and registers routed accessories', async () => {
     locations = [
       fakeLocation([
@@ -243,30 +223,6 @@ describe('RingPlatform', () => {
     expect(log.error).toHaveBeenCalledWith(
       expect.objectContaining({ message: 'invalid configuration' }),
     )
-  })
-
-  it('logs one plain line when Ring cannot be reached', async () => {
-    getLocations.mockRejectedValue(
-      Object.assign(new Error('getaddrinfo ENOTFOUND ring.com'), {
-        code: 'ENOTFOUND',
-      }),
-    )
-    createPlatform()
-    homebridge.emit('didFinishLaunching')
-    await vi.waitFor(() => expect(log.error).toHaveBeenCalled())
-
-    expect(log.error).toHaveBeenCalledTimes(1)
-    expect(log.error).toHaveBeenCalledWith(
-      'Ring could not be reached; Homebridge will retry temporary connection failures automatically.',
-    )
-  })
-
-  it('still logs the raw error for unknown connect failures', async () => {
-    getLocations.mockRejectedValue(new Error('something odd'))
-    createPlatform()
-    homebridge.emit('didFinishLaunching')
-    await vi.waitFor(() => expect(log.error).toHaveBeenCalledTimes(2))
-    expect(log.error).toHaveBeenCalledWith('Error connecting to API')
   })
 
   it('cancels a pending retry and ignores another launch after shutdown', async () => {
@@ -493,52 +449,6 @@ describe('RingPlatform', () => {
       'homebridge-ring',
       'Ring',
       [staleAccessory],
-    )
-  })
-
-  it('says why an accessory is hidden', async () => {
-    locations = [
-      fakeLocation([
-        contact(),
-        createRingDevice({
-          zid: 'odd',
-          name: 'Odd Device',
-          deviceType: 'made-up.type' as RingDeviceType,
-        }),
-      ]),
-    ]
-    await createPlatform({
-      disableLogs: false,
-      hideDeviceIds: [hap.uuid.generate('contact')],
-    }).connectToApi()
-    const lines = log.info.mock.calls.map((c) => String(c[0]))
-
-    expect(lines).toContainEqual(
-      expect.stringMatching(
-        /Hidden accessory .*Front Door.*hidden by your settings/,
-      ),
-    )
-    expect(lines).toContainEqual(
-      expect.stringMatching(
-        /Hidden accessory .*Odd Device.*not supported by this plugin/,
-      ),
-    )
-  })
-
-  it('tells the user to pair a configured camera in the Home app', async () => {
-    const camera = Object.setPrototypeOf(
-      { ...mockRingCamera(), deviceType: 'stickup_cam_mini' },
-      RingCamera.prototype,
-    )
-    locations = [{ ...fakeLocation([]), cameras: [camera] } as any]
-    await createPlatform({ disableLogs: false }).connectToApi()
-    const lines = log.info.mock.calls.map((c) => String(c[0]))
-
-    expect(lines).toContainEqual(expect.stringContaining('Configured camera'))
-    expect(lines).toContainEqual(
-      expect.stringMatching(
-        /Garage Cam is a separate accessory.*Home app.*setup code/,
-      ),
     )
   })
 

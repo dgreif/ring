@@ -1015,16 +1015,6 @@ describe('fetch', () => {
   })
 })
 
-describe('corrupted saved token', () => {
-  it('fails with a clear message and makes no request to Ring', () => {
-    const corrupted = toBase64(JSON.stringify({ hid: 'some-hardware-id' }))
-
-    expect(() => new RingRestClient({ refreshToken: corrupted })).toThrow(
-      /corrupted/,
-    )
-  })
-})
-
 describe('retries without a response', () => {
   it('doubles the wait with jitter capped at 60 seconds', () => {
     const waits = [0, 1, 2, 3, 4, 5, 6, 10, 8000].map((retryCount) =>

@@ -1,5 +1,31 @@
 # ring-client-api
 
+## 15.0.0-beta.1
+
+### Major Changes
+
+- [#1766](https://github.com/dgreif/ring/pull/1766) [`1d552a8`](https://github.com/dgreif/ring/commit/1d552a8751e599ce990875055161287b87c34c53) Thanks [@dgreif](https://github.com/dgreif)! - Remove deprecated `StreamingSession.activate()`. It was a thin wrapper around `requestKeyFrame()` and had been marked deprecated for some time. Call `requestKeyFrame()` directly instead to explicitly request an initial key frame.
+
+### Patch Changes
+
+- [#1939](https://github.com/dgreif/ring/pull/1939) [`1c612d3`](https://github.com/dgreif/ring/commit/1c612d361bc1d0ab8e581a3e4ffa8a42a52857c4) Thanks [@dgreif](https://github.com/dgreif)! - Re-subscribe devices after push token registration without re-enabling explicitly unsubscribed intercoms.
+
+- [#1926](https://github.com/dgreif/ring/pull/1926) [`356655a`](https://github.com/dgreif/ring/commit/356655a8377109d694e93ae64757231b9014fbc5) Thanks [@dgreif](https://github.com/dgreif)! - Keep the refresh token when Ring returns a transient or non-authentication error, and allow a later authentication attempt to recover.
+
+- [#1915](https://github.com/dgreif/ring/pull/1915) [`0d57021`](https://github.com/dgreif/ring/commit/0d570214488863b78873a4984bdb28dee0c1b76c) Thanks [@tjbaker](https://github.com/tjbaker)! - Recognize the Indoor Cam (2nd Gen) (`stickup_cam_mini_v2`), so its `model` is `Indoor Cam (2nd Gen)` instead of `Unknown Model`.
+
+- [#1909](https://github.com/dgreif/ring/pull/1909) [`6d4edea`](https://github.com/dgreif/ring/commit/6d4edead51bbdb00aa40250b4f79557e0073fb94) Thanks [@danieloleary](https://github.com/danieloleary)! - Log routine WebRTC ICE state changes only in debug mode. Disconnections and failures stay visible in the regular log.
+
+- [#1872](https://github.com/dgreif/ring/pull/1872) [`364bea6`](https://github.com/dgreif/ring/commit/364bea6641916141c5c5290a146fa78923901076) Thanks [@jakemike1](https://github.com/jakemike1)! - Log ignored startup push notifications only when debug logging is enabled, reducing restart noise without changing notification handling or warning/error logging.
+
+- [#1937](https://github.com/dgreif/ring/pull/1937) [`568e224`](https://github.com/dgreif/ring/commit/568e22443fae2a1bda0ad5edadc5ddb432faad71) Thanks [@dgreif](https://github.com/dgreif)! - Back off when Ring cannot be reached: retries of a request that got no response now wait 5 seconds, then twice as long each time up to 60 seconds including jitter, instead of retrying every 5 seconds for as long as the outage lasts.
+
+- [#1938](https://github.com/dgreif/ring/pull/1938) [`e375514`](https://github.com/dgreif/ring/commit/e3755146d66c91dea195309b4e6a578090efcec5) Thanks [@dgreif](https://github.com/dgreif)! - Return rejected hub commands to callers so Homebridge can restore the value Ring last reported instead of leaving an accessory on a value that never took effect.
+
+- [#1928](https://github.com/dgreif/ring/pull/1928) [`f411a19`](https://github.com/dgreif/ring/commit/f411a193bc841033f9e38ef2d441bb6cb64ec1dc) Thanks [@dgreif](https://github.com/dgreif)! - Recover Ring sessions and location discovery after transient auth errors; retry transient startup failures with bounded backoff and clean up failed connections.
+
+- [#1906](https://github.com/dgreif/ring/pull/1906) [`7cdf48a`](https://github.com/dgreif/ring/commit/7cdf48a2f799166c7f75d10974573b8a03b37460) Thanks [@mmonteleone](https://github.com/mmonteleone)! - Ignore the all-zero placeholder snapshot uuid that Ring sometimes sends with doorbell notifications. Requesting it failed with `400 uuid is zero` and cleared the cached snapshot, so HomeKit doorbell notifications were not shown.
+
 ## 15.0.0-beta.0
 
 ### Major Changes

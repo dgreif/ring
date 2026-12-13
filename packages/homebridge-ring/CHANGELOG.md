@@ -1,5 +1,23 @@
 # homebridge-ring
 
+## 15.0.0-beta.1
+
+### Patch Changes
+
+- [#1900](https://github.com/dgreif/ring/pull/1900) [`cc9f66c`](https://github.com/dgreif/ring/commit/cc9f66c504897f4c1512a2eee1a4f7fa1fce4f52) Thanks [@dgreif](https://github.com/dgreif)! - Declare `rxjs` as a direct dependency instead of relying on it being installed through `ring-client-api`
+
+- [#1941](https://github.com/dgreif/ring/pull/1941) [`070b2c4`](https://github.com/dgreif/ring/commit/070b2c4a5451cfb80a8f05f4531eb0ece7869a0a) Thanks [@dgreif](https://github.com/dgreif)! - Keep the same device identity when the settings login server restarts between requesting and entering a two-factor code.
+
+- [#1938](https://github.com/dgreif/ring/pull/1938) [`e375514`](https://github.com/dgreif/ring/commit/e3755146d66c91dea195309b4e6a578090efcec5) Thanks [@dgreif](https://github.com/dgreif)! - Return rejected hub commands to callers so Homebridge can restore the value Ring last reported instead of leaving an accessory on a value that never took effect.
+
+- [#1928](https://github.com/dgreif/ring/pull/1928) [`f411a19`](https://github.com/dgreif/ring/commit/f411a193bc841033f9e38ef2d441bb6cb64ec1dc) Thanks [@dgreif](https://github.com/dgreif)! - Recover Ring sessions and location discovery after transient auth errors; retry transient startup failures with bounded backoff and clean up failed connections.
+
+- [#1912](https://github.com/dgreif/ring/pull/1912) [`11290be`](https://github.com/dgreif/ring/commit/11290be07f240e78286147507d6be9266b585f4a) Thanks [@miscos330](https://github.com/miscos330)! - Find the bundled camera offline and snapshots blocked images on Windows and in install paths with spaces
+
+- [#1906](https://github.com/dgreif/ring/pull/1906) [`7cdf48a`](https://github.com/dgreif/ring/commit/7cdf48a2f799166c7f75d10974573b8a03b37460) Thanks [@mmonteleone](https://github.com/mmonteleone)! - Ignore the all-zero placeholder snapshot uuid that Ring sometimes sends with doorbell notifications. Requesting it failed with `400 uuid is zero` and cleared the cached snapshot, so HomeKit doorbell notifications were not shown.
+- Updated dependencies [[`1c612d3`](https://github.com/dgreif/ring/commit/1c612d361bc1d0ab8e581a3e4ffa8a42a52857c4), [`356655a`](https://github.com/dgreif/ring/commit/356655a8377109d694e93ae64757231b9014fbc5), [`0d57021`](https://github.com/dgreif/ring/commit/0d570214488863b78873a4984bdb28dee0c1b76c), [`6d4edea`](https://github.com/dgreif/ring/commit/6d4edead51bbdb00aa40250b4f79557e0073fb94), [`364bea6`](https://github.com/dgreif/ring/commit/364bea6641916141c5c5290a146fa78923901076), [`1d552a8`](https://github.com/dgreif/ring/commit/1d552a8751e599ce990875055161287b87c34c53), [`568e224`](https://github.com/dgreif/ring/commit/568e22443fae2a1bda0ad5edadc5ddb432faad71), [`e375514`](https://github.com/dgreif/ring/commit/e3755146d66c91dea195309b4e6a578090efcec5), [`f411a19`](https://github.com/dgreif/ring/commit/f411a193bc841033f9e38ef2d441bb6cb64ec1dc), [`7cdf48a`](https://github.com/dgreif/ring/commit/7cdf48a2f799166c7f75d10974573b8a03b37460)]:
+  - ring-client-api@15.0.0-beta.1
+
 ## 15.0.0-beta.0
 
 ### Major Changes

@@ -82,15 +82,16 @@ export class Intercom extends BaseDataAccessory<RingIntercom> {
       getValue: () => this.getLockState(),
     })
 
-    let lockRevision = 0,
-      pendingUnlock: { revision: number; request: Promise<void> } | undefined
+    let pendingUnlock:
+      { controller: AbortController; request: Promise<void> } | undefined
 
-    const requestUnlock = async (revision: number) => {
+    const requestUnlock = async (signal: AbortSignal) => {
       logInfo(`Unlocking ${device.name}`)
 
       try {
-        const response = (await device.unlock()) as
+        const response = (await device.unlock(signal)) as
           IntercomUnlockResponse | undefined
+        signal.throwIfAborted()
         if (response?.error || response?.result?.code !== 0) {
           const code = response?.error?.code ?? response?.result?.code
           throw new Error(
@@ -102,9 +103,7 @@ export class Intercom extends BaseDataAccessory<RingIntercom> {
         throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
       }
 
-      if (revision === lockRevision) {
-        markAsUnlocked()
-      }
+      markAsUnlocked()
     }
 
     // Wait for Ring before acknowledging the HomeKit write.
@@ -113,7 +112,11 @@ export class Intercom extends BaseDataAccessory<RingIntercom> {
       .onGet(() => this.getLockState())
       .onSet(async (state) => {
         if (state === LockTargetState.SECURED) {
-          lockRevision++
+          const previousUnlock = pendingUnlock
+          pendingUnlock = undefined
+          previousUnlock?.controller.abort(
+            new Error('Ring Intercom unlock superseded by a logical lock'),
+          )
           clearTimeout(this.unlockTimeout)
           this.unlocking = false
           syncLockState()
@@ -121,18 +124,27 @@ export class Intercom extends BaseDataAccessory<RingIntercom> {
         }
 
         if (!pendingUnlock) {
-          const revision = lockRevision,
-            request = requestUnlock(revision).finally(() => {
-              pendingUnlock = undefined
+          const controller = new AbortController(),
+            // Return a HAP error before Homebridge's write timeout.
+            timeout = setTimeout(() => {
+              controller.abort(new Error('Ring Intercom unlock timed out'))
+            }, 7500),
+            request = requestUnlock(controller.signal).finally(() => {
+              clearTimeout(timeout)
             })
-          pendingUnlock = { revision, request }
+          pendingUnlock = { controller, request }
         }
 
-        const { revision, request } = pendingUnlock
-        await request
-        if (revision !== lockRevision) {
-          // A logical lock write superseded this request while Ring was replying.
-          throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
+        const operation = pendingUnlock
+        try {
+          await operation.request
+          if (operation.controller.signal.aborted) {
+            throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
+          }
+        } finally {
+          if (pendingUnlock === operation) {
+            pendingUnlock = undefined
+          }
         }
       })
     lockService.setPrimaryService(true)

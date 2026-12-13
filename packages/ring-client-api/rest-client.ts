@@ -15,6 +15,7 @@ import type {
 } from './ring-types.ts'
 import { ReplaySubject } from 'rxjs'
 import assert from 'assert'
+import { setTimeout as wait } from 'node:timers/promises'
 import type { Credentials } from '@eneris/push-receiver/dist/types.d.js'
 // Import fetch from the same undici package as Agent. Node's global fetch is
 // backed by a bundled undici that can be a different major than the npm
@@ -31,6 +32,12 @@ interface RequestOptions extends Omit<RequestInit, 'dispatcher'> {
   timeout?: number
   json?: object
   dispatcher?: Agent
+}
+
+interface RingRequestOptions extends RequestOptions {
+  url: string
+  allowNoResponse?: boolean
+  retryOnUncertainOutcome?: boolean
 }
 
 const fetchAgent = new Agent({
@@ -109,9 +116,12 @@ async function responseToError(response: Response) {
 }
 
 async function requestWithRetry<T>(
-  requestOptions: RequestOptions & { url: string; allowNoResponse?: boolean },
+  requestOptions: RingRequestOptions,
   retryCount = 0,
 ): Promise<T & ExtendedResponse> {
+  const { signal, retryOnUncertainOutcome = true } = requestOptions
+  signal?.throwIfAborted()
+
   try {
     if (requestOptions.json || requestOptions.responseType === 'json') {
       requestOptions.headers = {
@@ -176,7 +186,12 @@ async function requestWithRetry<T>(
     }
     return data
   } catch (e: any) {
-    if (!e.response && !requestOptions.allowNoResponse) {
+    signal?.throwIfAborted()
+    if (
+      !e.response &&
+      !requestOptions.allowNoResponse &&
+      retryOnUncertainOutcome
+    ) {
       if (retryCount > 0) {
         let detailedError = `Error: ${e.message}`
         detailedError += e.cause?.message ? `, Cause: ${e.cause.message}` : ''
@@ -192,10 +207,36 @@ async function requestWithRetry<T>(
         logDebug(e)
       }
 
-      await delay(5000)
+      await wait(5000, undefined, { signal: signal ?? undefined })
       return requestWithRetry(requestOptions, retryCount + 1)
     }
     throw e
+  }
+}
+
+// Auth and session promises are shared. Cancel the caller's wait and leave
+// the shared work available to other requests.
+async function waitForShared<T>(
+  promise: T | Promise<T>,
+  signal?: AbortSignal | null,
+): Promise<T> {
+  if (!signal) {
+    return promise
+  }
+
+  let onAbort!: () => void
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(signal.reason)
+    if (signal.aborted) {
+      onAbort()
+    } else {
+      signal.addEventListener('abort', onAbort, { once: true })
+    }
+  })
+  try {
+    return await Promise.race([aborted, promise])
+  } finally {
+    signal.removeEventListener('abort', onAbort)
   }
 }
 
@@ -523,15 +564,18 @@ export class RingRestClient {
   }
 
   async request<T = void>(
-    options: RequestOptions & { url: string; allowNoResponse?: boolean },
+    options: RingRequestOptions,
   ): Promise<T & ExtendedResponse> {
-    const hardwareId = await this.hardwareIdPromise,
-      url = options.url! as string,
+    const { signal, url } = options
+    signal?.throwIfAborted()
+    const hardwareId = await waitForShared(this.hardwareIdPromise, signal),
       initialSessionPromise = this.sessionPromise
 
     try {
-      await initialSessionPromise
-      const authTokenResponse = await this.authPromise
+      if (initialSessionPromise) {
+        await waitForShared(initialSessionPromise, signal)
+      }
+      const authTokenResponse = await waitForShared(this.authPromise, signal)
 
       return await requestWithRetry<T>({
         ...options,
@@ -543,16 +587,20 @@ export class RingRestClient {
         },
       })
     } catch (e: any) {
+      signal?.throwIfAborted()
       const response = (e as ResponseError).response || {}
 
       if (response.status === 401) {
-        await this.refreshAuth()
+        await waitForShared(this.refreshAuth(), signal)
         return this.request(options)
       }
 
-      if (response.status === 504) {
+      if (
+        response.status === 504 &&
+        options.retryOnUncertainOutcome !== false
+      ) {
         // Gateway Timeout.  These should be recoverable, but wait a few seconds just to be on the safe side
-        await delay(5000)
+        await wait(5000, undefined, { signal: signal ?? undefined })
         return this.request(options)
       }
 
@@ -572,7 +620,7 @@ export class RingRestClient {
             `http request failed.  ${url} returned errors: (${errorText}).  Trying again in 20 seconds`,
           )
 
-          await delay(20000)
+          await wait(20000, undefined, { signal: signal ?? undefined })
           return this.request(options)
         }
         logError(

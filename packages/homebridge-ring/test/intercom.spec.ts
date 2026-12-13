@@ -122,18 +122,59 @@ describe('Intercom', () => {
     },
   )
 
-  it('keeps a logical lock write when an earlier unlock completes', async () => {
+  it('starts a new unlock after a logical lock while an earlier unlock is settling', async () => {
+    vi.useFakeTimers()
     const { device, current, target } = createIntercom(),
-      response = deferRingResponse()
-    device.unlock.mockReturnValueOnce(response.promise)
+      previousResponse = deferRingResponse(),
+      nextResponse = deferRingResponse()
+    device.unlock
+      .mockReturnValueOnce(previousResponse.promise)
+      .mockReturnValueOnce(nextResponse.promise)
 
-    const unlock = target.handleSetRequest(UNSECURED)
+    const previousUnlock = expect(
+      target.handleSetRequest(UNSECURED),
+    ).rejects.toBe(SERVICE_COMMUNICATION_FAILURE)
     await target.handleSetRequest(SECURED)
-    response.resolve(confirmedUnlock)
+    expect(device.unlock.mock.calls[0][0]?.aborted).toBe(true)
+    const nextUnlock = target.handleSetRequest(UNSECURED)
 
-    await expect(unlock).rejects.toBe(SERVICE_COMMUNICATION_FAILURE)
-    expect(device.unlock).toHaveBeenCalledTimes(1)
+    previousResponse.resolve(confirmedUnlock)
+    await previousUnlock
     expect([current.value, target.value]).toEqual([SECURED, SECURED])
+
+    const concurrentUnlock = target.handleSetRequest(UNSECURED)
+    expect(device.unlock).toHaveBeenCalledTimes(2)
+    expect(device.unlock.mock.calls[1][0]?.aborted).toBe(false)
+    nextResponse.resolve(confirmedUnlock)
+    await Promise.all([nextUnlock, concurrentUnlock])
+    expect([current.value, target.value]).toEqual([UNSECURED, UNSECURED])
+  })
+
+  it('aborts a pending Ring request at the deadline and accepts a fresh write', async () => {
+    vi.useFakeTimers()
+    const { device, current, target } = createIntercom()
+    device.unlock.mockImplementationOnce(
+      (signal) =>
+        new Promise((_, reject) => {
+          signal?.addEventListener('abort', () => reject(signal.reason), {
+            once: true,
+          })
+        }),
+    )
+
+    const unlock = expect(target.handleSetRequest(UNSECURED)).rejects.toBe(
+      SERVICE_COMMUNICATION_FAILURE,
+    )
+    await vi.advanceTimersByTimeAsync(7499)
+    expect(device.unlock.mock.calls[0][0]?.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    await unlock
+    expect(device.unlock.mock.calls[0][0]?.aborted).toBe(true)
+    expect([current.value, target.value]).toEqual([SECURED, SECURED])
+
+    await target.handleSetRequest(UNSECURED)
+    expect(device.unlock).toHaveBeenCalledTimes(2)
+    expect([current.value, target.value]).toEqual([UNSECURED, UNSECURED])
   })
 
   it('still reflects an unlock notification from the Ring app', async () => {

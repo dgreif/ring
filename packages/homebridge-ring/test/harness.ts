@@ -267,7 +267,7 @@ export function mockRingIntercom(initial: Record<string, unknown> = {}) {
       onData.next({ ...onData.getValue(), ...patch } as any)
     },
     requestUpdate: vi.fn(),
-    unlock: vi.fn((): Promise<unknown> =>
+    unlock: vi.fn<(signal?: AbortSignal) => Promise<unknown>>(() =>
       Promise.resolve({ result: { code: 0 } }),
     ),
   }

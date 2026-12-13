@@ -3,6 +3,7 @@ import { setupServer } from 'msw/node'
 import { InvalidAuthResponseError, RingRestClient } from '../rest-client.ts'
 import { clearTimeouts, getHardwareId, toBase64 } from '../util.ts'
 import { firstValueFrom } from 'rxjs'
+import { setTimeout as wait } from 'node:timers/promises'
 import {
   afterAll,
   afterEach,
@@ -29,6 +30,8 @@ vi.mock('undici', async (importOriginal) => {
     },
   }
 })
+
+vi.mock(import('node:timers/promises'), { spy: true })
 
 let sessionCreatedCount = 0,
   client: RingRestClient
@@ -444,4 +447,135 @@ describe('fetch', () => {
 
     expect(response).toEqual([])
   })
+})
+
+describe('request cancellation', () => {
+  const url = 'https://api.ring.com/commands/v1/devices/123/device_rpc'
+  let controller: AbortController
+
+  beforeEach(() => {
+    client = new RingRestClient({ refreshToken })
+    controller = new AbortController()
+    vi.mocked(wait).mockClear()
+  })
+
+  it('cancels the command while leaving shared authentication available', async () => {
+    let respond!: () => void
+    const auth = vi.fn(
+        () =>
+          new Promise<Response>((resolve) => {
+            respond = () =>
+              resolve(
+                HttpResponse.json({
+                  access_token: accessToken,
+                  refresh_token: secondRefreshToken,
+                }),
+              )
+          }),
+      ),
+      dispatch = vi.fn(() => HttpResponse.json({}))
+    server.use(
+      http.post('https://oauth.ring.com/oauth/token', auth),
+      http.put(url, dispatch),
+    )
+
+    const request = client.request({
+        method: 'PUT',
+        url,
+        signal: controller.signal,
+      }),
+      failure = expect(request).rejects.toMatchObject({ name: 'AbortError' })
+    await vi.waitFor(() => expect(auth).toHaveBeenCalledOnce())
+    controller.abort()
+    await failure
+    expect(dispatch).not.toHaveBeenCalled()
+
+    respond()
+    await client.request({ method: 'PUT', url })
+    expect(auth).toHaveBeenCalledOnce()
+    expect(dispatch).toHaveBeenCalledOnce()
+  })
+
+  it('passes cancellation to the in-flight fetch', async () => {
+    const onAbort = vi.fn(),
+      dispatch = vi.fn(
+        ({ request }: { request: Request }) =>
+          new Promise<Response>((resolve) => {
+            request.signal.addEventListener(
+              'abort',
+              () => {
+                onAbort()
+                resolve(HttpResponse.json({}))
+              },
+              { once: true },
+            )
+          }),
+      )
+    server.use(http.put(url, dispatch))
+
+    const request = client.request({
+        method: 'PUT',
+        url,
+        signal: controller.signal,
+      }),
+      failure = expect(request).rejects.toMatchObject({ name: 'AbortError' })
+    await vi.waitFor(() => expect(dispatch).toHaveBeenCalledOnce())
+    controller.abort()
+    await failure
+    expect(onAbort).toHaveBeenCalledOnce()
+    expect(wait).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['a transport failure', () => HttpResponse.error(), 5000],
+    ['a gateway timeout', () => HttpResponse.json({}, { status: 504 }), 5000],
+    [
+      'an offline asset',
+      () => HttpResponse.json({ errors: [7019] }, { status: 404 }),
+      20000,
+    ],
+  ] as const)(
+    'cancels a retry scheduled after %s',
+    async (_, response, delay) => {
+      const dispatch = vi.fn(response)
+      server.use(http.put(url, dispatch))
+
+      const request = client.request({
+          method: 'PUT',
+          url,
+          signal: controller.signal,
+        }),
+        failure = expect(request).rejects.toMatchObject({ name: 'AbortError' })
+      await vi.waitFor(() => {
+        expect(wait).toHaveBeenCalledWith(delay, undefined, {
+          signal: controller.signal,
+        })
+      })
+      controller.abort()
+      await failure
+      expect(dispatch).toHaveBeenCalledOnce()
+    },
+  )
+
+  it.each([
+    ['a transport failure', () => HttpResponse.error()],
+    ['a gateway timeout', () => HttpResponse.json({}, { status: 504 })],
+  ] as const)(
+    'can opt out of retrying an ambiguous outcome after %s',
+    async (_, response) => {
+      const dispatch = vi.fn(response)
+      server.use(http.put(url, dispatch))
+
+      await expect(
+        client.request({
+          method: 'PUT',
+          url,
+          signal: controller.signal,
+          retryOnUncertainOutcome: false,
+        }),
+      ).rejects.toBeInstanceOf(Error)
+      expect(dispatch).toHaveBeenCalledOnce()
+      expect(wait).not.toHaveBeenCalled()
+    },
+  )
 })

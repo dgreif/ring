@@ -64,10 +64,13 @@ export class RingIntercom {
     return getBatteryLevel(this.data)
   }
 
-  unlock() {
+  unlock(signal?: AbortSignal) {
     return this.restClient.request<unknown>({
       method: 'PUT',
       url: commandsApi(`devices/${this.id}/device_rpc`),
+      signal,
+      // A transport failure or gateway timeout can follow an accepted unlock.
+      retryOnUncertainOutcome: !signal,
       json: {
         command_name: 'device_rpc',
         request: {

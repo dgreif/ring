@@ -1,5 +1,57 @@
 # homebridge-ring
 
+## 15.0.0
+
+### Major Changes
+
+- [#1846](https://github.com/dgreif/ring/pull/1846) [`2a6371d`](https://github.com/dgreif/ring/commit/2a6371d0890e35a80bf97fb1e1ccfa2a7c283b4e) Thanks [@dgreif](https://github.com/dgreif)! - Drop Node.js 20 support and upgrade undici to 8.x. Requires Node.js 22.19.0+ (22.x), 24.x, or 26.x; earlier 22.x releases are no longer supported.
+
+### Patch Changes
+
+- [#1900](https://github.com/dgreif/ring/pull/1900) [`cc9f66c`](https://github.com/dgreif/ring/commit/cc9f66c504897f4c1512a2eee1a4f7fa1fce4f52) Thanks [@dgreif](https://github.com/dgreif)! - Declare `rxjs` as a direct dependency instead of relying on it being installed through `ring-client-api`
+
+- [#1892](https://github.com/dgreif/ring/pull/1892) [`8c9b637`](https://github.com/dgreif/ring/commit/8c9b63740f9d1bcd30a12922325eb58ac68e4cf9) Thanks [@dgreif](https://github.com/dgreif)! - Prevent failed volume, brightness, dimmer, and fan-speed writes from crashing Homebridge. Log failures and restore the last reported Ring level without overwriting newer requests.
+
+- [#1886](https://github.com/dgreif/ring/pull/1886) [`78ae341`](https://github.com/dgreif/ring/commit/78ae341e990aa18517402a4e3809a51d3692678d) Thanks [@dgreif](https://github.com/dgreif)! - Never overwrite the stored refresh token when Ring's oauth response has no `refresh_token`. Previously, an undecodable response (for example Node.js 26 with an older undici) saved a token without `rt`, which caused permanent `invalid_grant` errors until a new token was generated
+
+- [#1871](https://github.com/dgreif/ring/pull/1871) [`c72026d`](https://github.com/dgreif/ring/commit/c72026d72c7b9ccb9ef45b4f64c6affd86d85df2) Thanks [@dgreif](https://github.com/dgreif)! - Restore the reported location mode when a HomeKit mode change fails, without overwriting newer requests. Preserve pending Home mode targets until Ring confirms them.
+
+- [#1941](https://github.com/dgreif/ring/pull/1941) [`070b2c4`](https://github.com/dgreif/ring/commit/070b2c4a5451cfb80a8f05f4531eb0ece7869a0a) Thanks [@dgreif](https://github.com/dgreif)! - Keep the same device identity when the settings login server restarts between requesting and entering a two-factor code.
+
+- [#1746](https://github.com/dgreif/ring/pull/1746) [`25c6ec6`](https://github.com/dgreif/ring/commit/25c6ec63a9826f42f3f4269d0c2aad6f1e0e4185) Thanks [@kzaky](https://github.com/kzaky)! - Redact the 2FA code from the homebridge-ui server log on token exchange. Codes are short-lived and single-use, but logs are frequently pasted into bug reports, so removing the value from the log is a small defensive improvement.
+
+- [#1938](https://github.com/dgreif/ring/pull/1938) [`e375514`](https://github.com/dgreif/ring/commit/e3755146d66c91dea195309b4e6a578090efcec5) Thanks [@dgreif](https://github.com/dgreif)! - Return rejected hub commands to callers so Homebridge can restore the value Ring last reported instead of leaving an accessory on a value that never took effect.
+
+- [#1928](https://github.com/dgreif/ring/pull/1928) [`f411a19`](https://github.com/dgreif/ring/commit/f411a193bc841033f9e38ef2d441bb6cb64ec1dc) Thanks [@dgreif](https://github.com/dgreif)! - Recover Ring sessions and location discovery after transient auth errors; retry transient startup failures with bounded backoff and clean up failed connections.
+
+- [#1838](https://github.com/dgreif/ring/pull/1838) [`c78c8b3`](https://github.com/dgreif/ring/commit/c78c8b3fadb0650d210d1220d2724309aec02611) Thanks [@dgreif](https://github.com/dgreif)! - Updated dependencies
+
+- [#1840](https://github.com/dgreif/ring/pull/1840) [`5e4afd4`](https://github.com/dgreif/ring/commit/5e4afd43e88802e62bfc8acab743433d9bfaabfa) Thanks [@dgreif](https://github.com/dgreif)! - Bump werift to 0.26.0 (clears `ip` audit) and accept partial ICE candidates for Ring signaling
+
+- [#1912](https://github.com/dgreif/ring/pull/1912) [`11290be`](https://github.com/dgreif/ring/commit/11290be07f240e78286147507d6be9266b585f4a) Thanks [@miscos330](https://github.com/miscos330)! - Find the bundled camera offline and snapshots blocked images on Windows and in install paths with spaces
+
+- [#1906](https://github.com/dgreif/ring/pull/1906) [`7cdf48a`](https://github.com/dgreif/ring/commit/7cdf48a2f799166c7f75d10974573b8a03b37460) Thanks [@mmonteleone](https://github.com/mmonteleone)! - Ignore the all-zero placeholder snapshot uuid that Ring sometimes sends with doorbell notifications. Requesting it failed with `400 uuid is zero` and cleared the cached snapshot, so HomeKit doorbell notifications were not shown.
+- Updated dependencies [[`1c612d3`](https://github.com/dgreif/ring/commit/1c612d361bc1d0ab8e581a3e4ffa8a42a52857c4), [`e368e26`](https://github.com/dgreif/ring/commit/e368e26f789f4ca2093ac015dcec4bc9ce181d62), [`003c0d0`](https://github.com/dgreif/ring/commit/003c0d0740cedd3c393ce86baf628d7e5bc26c86), [`356655a`](https://github.com/dgreif/ring/commit/356655a8377109d694e93ae64757231b9014fbc5), [`98f0cb3`](https://github.com/dgreif/ring/commit/98f0cb3f87473c168f4cb369ae26d486030e059e), [`bb781fe`](https://github.com/dgreif/ring/commit/bb781fe5ea8616c568a6f7d8e05a0d15fd472104), [`0d57021`](https://github.com/dgreif/ring/commit/0d570214488863b78873a4984bdb28dee0c1b76c), [`78ae341`](https://github.com/dgreif/ring/commit/78ae341e990aa18517402a4e3809a51d3692678d), [`6d4edea`](https://github.com/dgreif/ring/commit/6d4edead51bbdb00aa40250b4f79557e0073fb94), [`364bea6`](https://github.com/dgreif/ring/commit/364bea6641916141c5c5290a146fa78923901076), [`1d552a8`](https://github.com/dgreif/ring/commit/1d552a8751e599ce990875055161287b87c34c53), [`568e224`](https://github.com/dgreif/ring/commit/568e22443fae2a1bda0ad5edadc5ddb432faad71), [`e375514`](https://github.com/dgreif/ring/commit/e3755146d66c91dea195309b4e6a578090efcec5), [`f411a19`](https://github.com/dgreif/ring/commit/f411a193bc841033f9e38ef2d441bb6cb64ec1dc), [`2a6371d`](https://github.com/dgreif/ring/commit/2a6371d0890e35a80bf97fb1e1ccfa2a7c283b4e), [`c78c8b3`](https://github.com/dgreif/ring/commit/c78c8b3fadb0650d210d1220d2724309aec02611), [`5e4afd4`](https://github.com/dgreif/ring/commit/5e4afd43e88802e62bfc8acab743433d9bfaabfa), [`7cdf48a`](https://github.com/dgreif/ring/commit/7cdf48a2f799166c7f75d10974573b8a03b37460)]:
+  - ring-client-api@15.0.0
+
+## 15.0.0-beta.1
+
+### Patch Changes
+
+- [#1900](https://github.com/dgreif/ring/pull/1900) [`cc9f66c`](https://github.com/dgreif/ring/commit/cc9f66c504897f4c1512a2eee1a4f7fa1fce4f52) Thanks [@dgreif](https://github.com/dgreif)! - Declare `rxjs` as a direct dependency instead of relying on it being installed through `ring-client-api`
+
+- [#1941](https://github.com/dgreif/ring/pull/1941) [`070b2c4`](https://github.com/dgreif/ring/commit/070b2c4a5451cfb80a8f05f4531eb0ece7869a0a) Thanks [@dgreif](https://github.com/dgreif)! - Keep the same device identity when the settings login server restarts between requesting and entering a two-factor code.
+
+- [#1938](https://github.com/dgreif/ring/pull/1938) [`e375514`](https://github.com/dgreif/ring/commit/e3755146d66c91dea195309b4e6a578090efcec5) Thanks [@dgreif](https://github.com/dgreif)! - Return rejected hub commands to callers so Homebridge can restore the value Ring last reported instead of leaving an accessory on a value that never took effect.
+
+- [#1928](https://github.com/dgreif/ring/pull/1928) [`f411a19`](https://github.com/dgreif/ring/commit/f411a193bc841033f9e38ef2d441bb6cb64ec1dc) Thanks [@dgreif](https://github.com/dgreif)! - Recover Ring sessions and location discovery after transient auth errors; retry transient startup failures with bounded backoff and clean up failed connections.
+
+- [#1912](https://github.com/dgreif/ring/pull/1912) [`11290be`](https://github.com/dgreif/ring/commit/11290be07f240e78286147507d6be9266b585f4a) Thanks [@miscos330](https://github.com/miscos330)! - Find the bundled camera offline and snapshots blocked images on Windows and in install paths with spaces
+
+- [#1906](https://github.com/dgreif/ring/pull/1906) [`7cdf48a`](https://github.com/dgreif/ring/commit/7cdf48a2f799166c7f75d10974573b8a03b37460) Thanks [@mmonteleone](https://github.com/mmonteleone)! - Ignore the all-zero placeholder snapshot uuid that Ring sometimes sends with doorbell notifications. Requesting it failed with `400 uuid is zero` and cleared the cached snapshot, so HomeKit doorbell notifications were not shown.
+- Updated dependencies [[`1c612d3`](https://github.com/dgreif/ring/commit/1c612d361bc1d0ab8e581a3e4ffa8a42a52857c4), [`356655a`](https://github.com/dgreif/ring/commit/356655a8377109d694e93ae64757231b9014fbc5), [`0d57021`](https://github.com/dgreif/ring/commit/0d570214488863b78873a4984bdb28dee0c1b76c), [`6d4edea`](https://github.com/dgreif/ring/commit/6d4edead51bbdb00aa40250b4f79557e0073fb94), [`364bea6`](https://github.com/dgreif/ring/commit/364bea6641916141c5c5290a146fa78923901076), [`1d552a8`](https://github.com/dgreif/ring/commit/1d552a8751e599ce990875055161287b87c34c53), [`568e224`](https://github.com/dgreif/ring/commit/568e22443fae2a1bda0ad5edadc5ddb432faad71), [`e375514`](https://github.com/dgreif/ring/commit/e3755146d66c91dea195309b4e6a578090efcec5), [`f411a19`](https://github.com/dgreif/ring/commit/f411a193bc841033f9e38ef2d441bb6cb64ec1dc), [`7cdf48a`](https://github.com/dgreif/ring/commit/7cdf48a2f799166c7f75d10974573b8a03b37460)]:
+  - ring-client-api@15.0.0-beta.1
+
 ## 15.0.0-beta.0
 
 ### Major Changes

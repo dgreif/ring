@@ -18,20 +18,17 @@ import { PushNotificationAction, RingDeviceType } from './ring-types.ts'
 import type { AnyCameraData } from './ring-camera.ts'
 import { RingCamera } from './ring-camera.ts'
 import { RingChime } from './ring-chime.ts'
-import { combineLatest, EMPTY, merge, Subject } from 'rxjs'
+import { combineLatest, EMPTY, from, merge, Subject } from 'rxjs'
 import {
+  catchError,
+  concatMap,
   debounceTime,
   startWith,
   switchMap,
+  tap,
   throttleTime,
 } from 'rxjs/operators'
-import {
-  clearTimeouts,
-  enableDebug,
-  logDebug,
-  logError,
-  logInfo,
-} from './util.ts'
+import { clearTimeouts, enableDebug, logDebug, logError } from './util.ts'
 import { setFfmpegPath } from './ffmpeg.ts'
 import { Subscribed } from './subscribed.ts'
 import { PushReceiver } from '@eneris/push-receiver'
@@ -51,16 +48,30 @@ export interface RingApiOptions extends SessionOptions {
   }
 }
 
+function destroyPushReceiver(pushReceiver: PushReceiver) {
+  // destroy() is provided at runtime but omitted from the package's declarations.
+  pushReceiver.whenReady.catch(() => {})
+  const receiver = pushReceiver as PushReceiver & { destroy: () => void }
+  receiver.destroy()
+}
+
+class PushRegistrationCancelled extends Error {}
+
 export class RingApi extends Subscribed {
   public readonly restClient
   public readonly onRefreshTokenUpdated
   public readonly options
+  private pushReceiver?: PushReceiver
+  private disconnected = false
 
-  constructor(options: RingApiOptions & RefreshTokenAuth) {
+  constructor(
+    options: RingApiOptions & RefreshTokenAuth,
+    restClient?: RingRestClient,
+  ) {
     super()
 
     this.options = options
-    this.restClient = new RingRestClient(this.options)
+    this.restClient = restClient ?? new RingRestClient(this.options)
     this.onRefreshTokenUpdated =
       this.restClient.onRefreshTokenUpdated.asObservable()
 
@@ -235,6 +246,10 @@ export class RingApi extends Subscribed {
     cameras: RingCamera[],
     intercoms: RingIntercom[],
   ) {
+    if (this.disconnected) {
+      return
+    }
+
     const credentials =
         this.restClient._internalOnly_pushNotificationCredentials?.config &&
         this.restClient._internalOnly_pushNotificationCredentials,
@@ -252,7 +267,39 @@ export class RingApi extends Subscribed {
       sendToDevice = (id: number, notification: PushNotification) => {
         devicesById[id]?.processPushNotification(notification)
       },
-      onPushNotificationToken = new Subject<string>()
+      onPushNotificationToken = new Subject<string>(),
+      registerIfNeeded = pushReceiver.registerIfNeeded.bind(pushReceiver),
+      connect = pushReceiver.connect.bind(pushReceiver)
+
+    // connect() awaits this public method before opening its socket. Guard the
+    // registration boundary because destroy() cannot cancel an in-flight one.
+    pushReceiver.registerIfNeeded = async () => {
+      try {
+        const registeredCredentials = await registerIfNeeded()
+        if (this.disconnected) {
+          throw new PushRegistrationCancelled()
+        }
+        return registeredCredentials
+      } finally {
+        // Cover disconnect between registration settling and connect resuming.
+        setImmediate(() => {
+          if (this.disconnected) {
+            destroyPushReceiver(pushReceiver)
+          }
+        })
+      }
+    }
+    // The receiver's own reconnect timeout calls connect() without handling a
+    // rejection. Swallow only our expected shutdown cancellation there.
+    pushReceiver.connect = async () => {
+      try {
+        await connect()
+      } catch (error) {
+        if (!(error instanceof PushRegistrationCancelled)) {
+          throw error
+        }
+      }
+    }
 
     for (const camera of cameras) {
       devicesById[camera.id] = camera
@@ -262,6 +309,10 @@ export class RingApi extends Subscribed {
     }
 
     pushReceiver.onCredentialsChanged(({ newCredentials }) => {
+      if (this.disconnected) {
+        return
+      }
+
       // Store the new credentials in the rest client so that it can be used for subsequent restarts
       this.restClient._internalOnly_pushNotificationCredentials = newCredentials
 
@@ -273,27 +324,55 @@ export class RingApi extends Subscribed {
       combineLatest([
         onPushNotificationToken,
         this.restClient.onSession.pipe(startWith(undefined)), // combined but not used here, just to trigger another request when session is updated
-      ]).subscribe(async ([token]) => {
-        try {
-          await this.restClient.request({
-            url: clientApi('device'),
-            method: 'PATCH',
-            json: {
-              device: {
-                metadata: {
-                  ...this.restClient.baseSessionMetadata,
-                  pn_dict_version: '2.0.0',
-                  pn_service: 'fcm',
+      ])
+        .pipe(
+          concatMap(([token]) =>
+            from(
+              this.restClient.request({
+                url: clientApi('device'),
+                method: 'PATCH',
+                json: {
+                  device: {
+                    metadata: {
+                      ...this.restClient.baseSessionMetadata,
+                      pn_dict_version: '2.0.0',
+                      pn_service: 'fcm',
+                    },
+                    os: 'android',
+                    push_notification_token: token,
+                  },
                 },
-                os: 'android',
-                push_notification_token: token,
-              },
-            },
-          })
-        } catch (e) {
-          logError(e)
-        }
-      }),
+              }),
+            ).pipe(
+              catchError((e) => {
+                logError(e)
+                return EMPTY
+              }),
+              concatMap(() => {
+                const subscriptions = [
+                  ...cameras.flatMap((camera) => [
+                    camera.subscribeToDingEvents(),
+                    camera.subscribeToMotionEvents(),
+                  ]),
+                  ...intercoms
+                    .filter((intercom) => intercom.shouldSubscribeToDingEvents)
+                    .map((intercom) => intercom.subscribeToDingEvents()),
+                ]
+
+                return from(Promise.allSettled(subscriptions)).pipe(
+                  tap((results) => {
+                    results.forEach((result) => {
+                      if (result.status === 'rejected') {
+                        logError(result.reason)
+                      }
+                    })
+                  }),
+                )
+              }),
+            ),
+          ),
+        )
+        .subscribe(),
     )
 
     pushReceiver.on('ON_DISCONNECT', () => {
@@ -308,11 +387,20 @@ export class RingApi extends Subscribed {
       })
     })
 
+    this.pushReceiver = pushReceiver
+
     try {
       await pushReceiver.connect()
     } catch (e) {
-      logError('Failed to connect push notification receiver')
-      logError(e)
+      if (!(e instanceof PushRegistrationCancelled)) {
+        logError('Failed to connect push notification receiver')
+        logError(e)
+      }
+    }
+
+    if (this.disconnected) {
+      destroyPushReceiver(pushReceiver)
+      return
     }
 
     const startTime = Date.now()
@@ -320,7 +408,7 @@ export class RingApi extends Subscribed {
       // Ignore messages received in the first two seconds after connecting
       // These are likely duplicates, and we aren't currently storying persistent ids anywhere to avoid re-processing them
       if (Date.now() - startTime < 2000) {
-        logInfo(
+        logDebug(
           'Ignoring push notification received in first two seconds after starting up',
         )
         return
@@ -415,8 +503,17 @@ export class RingApi extends Subscribed {
   }
 
   async fetchAndBuildLocations() {
-    const rawLocations = await this.fetchRawLocations(),
-      {
+    const rawLocations = await this.fetchRawLocations()
+    if (this.disconnected) {
+      return []
+    }
+
+    const deviceData = await this.fetchRingDevices()
+    if (this.disconnected) {
+      return []
+    }
+
+    const {
         authorizedDoorbots,
         chimes,
         doorbots,
@@ -424,7 +521,7 @@ export class RingApi extends Subscribed {
         baseStations,
         beamBridges,
         intercoms,
-      } = await this.fetchRingDevices(),
+      } = deviceData,
       locationIdsWithHubs = [...baseStations, ...beamBridges].map(
         (x) => x.location_id,
       ),
@@ -486,7 +583,13 @@ export class RingApi extends Subscribed {
   private locationsPromise: Promise<Location[]> | undefined
   getLocations() {
     if (!this.locationsPromise) {
-      this.locationsPromise = this.fetchAndBuildLocations()
+      const locationsPromise = this.fetchAndBuildLocations()
+      this.locationsPromise = locationsPromise
+      locationsPromise.catch(() => {
+        if (this.locationsPromise === locationsPromise) {
+          this.locationsPromise = undefined
+        }
+      })
     }
 
     return this.locationsPromise
@@ -506,21 +609,26 @@ export class RingApi extends Subscribed {
     })
   }
 
-  disconnect() {
+  disconnect({ preserveRestClient = false } = {}) {
+    this.disconnected = true
+    if (this.pushReceiver) {
+      destroyPushReceiver(this.pushReceiver)
+      this.pushReceiver = undefined
+    }
     this.unsubscribe()
-    if (!this.locationsPromise) {
-      return
+    if (this.locationsPromise) {
+      this.getLocations()
+        .then((locations) =>
+          locations.forEach((location) => location.disconnect()),
+        )
+        .catch((e) => {
+          logError(e)
+        })
     }
 
-    this.getLocations()
-      .then((locations) =>
-        locations.forEach((location) => location.disconnect()),
-      )
-      .catch((e) => {
-        logError(e)
-      })
-
-    this.restClient.clearTimeouts()
-    clearTimeouts()
+    if (!preserveRestClient) {
+      this.restClient.close()
+      clearTimeouts()
+    }
   }
 }

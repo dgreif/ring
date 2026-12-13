@@ -49,6 +49,15 @@ export abstract class BaseDataAccessory<
       characteristic = service.getCharacteristic(characteristicType),
       { device } = this,
       onValue = new Subject<CharacteristicValue>()
+    let setRequestId = 0
+
+    // When a command fails, show what Ring last reported instead of leaving the
+    // Home app on a value that never took effect (unless a newer request exists).
+    const restoreReportedValue = (requestId: number) => {
+      if (requestId === setRequestId) {
+        onValue.next(getValue(device.data))
+      }
+    }
 
     if (requestUpdate) {
       // Only register for GET if an async request should be made to get an updated value
@@ -75,6 +84,7 @@ export abstract class BaseDataAccessory<
           newValue: CharacteristicValue,
           callback: CharacteristicSetCallback,
         ) => {
+          setRequestId++
           onValue.next(newValue)
           onValueToSet.next(newValue)
           callback()
@@ -84,9 +94,13 @@ export abstract class BaseDataAccessory<
       onValueToSet
         .pipe(debounceTime(setValueDebounceTime))
         .subscribe((value) => {
+          const requestId = setRequestId
           Promise.resolve()
             .then(() => setValue(value))
-            .catch(logError)
+            .catch((e) => {
+              logError(e)
+              restoreReportedValue(requestId)
+            })
         })
     } else if (setValue) {
       characteristic.on(
@@ -95,7 +109,14 @@ export abstract class BaseDataAccessory<
           newValue: CharacteristicValue,
           callback: CharacteristicSetCallback,
         ) => {
-          Promise.resolve(setValue(newValue)).catch(logError)
+          const requestId = ++setRequestId
+          onValue.next(newValue)
+          Promise.resolve()
+            .then(() => setValue(newValue))
+            .catch((e) => {
+              logError(e)
+              restoreReportedValue(requestId)
+            })
           callback()
         },
       )

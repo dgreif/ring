@@ -21,6 +21,13 @@ interface TokenRequest {
   code: string
 }
 
+function loginIdentity(storagePath?: string) {
+  return {
+    controlCenterDisplayName,
+    systemId: storagePath ? getSystemId(storagePath) : undefined,
+  }
+}
+
 class PluginUiServer extends HomebridgePluginUiServer {
   restClient?: RingRestClient
 
@@ -35,12 +42,10 @@ class PluginUiServer extends HomebridgePluginUiServer {
 
   generateCode = async ({ email, password }: LoginRequest) => {
     console.log(`Logging in with email '${email}'`)
-    const storagePath = this.homebridgeStoragePath
     this.restClient = new RingRestClient({
       email,
       password,
-      controlCenterDisplayName,
-      systemId: storagePath ? getSystemId(storagePath) : undefined,
+      ...loginIdentity(this.homebridgeStoragePath),
     })
 
     try {
@@ -61,7 +66,13 @@ class PluginUiServer extends HomebridgePluginUiServer {
 
   generateToken = async ({ email, password, code }: TokenRequest) => {
     // use the existing restClient to avoid sending a token again
-    this.restClient = this.restClient || new RingRestClient({ email, password })
+    this.restClient =
+      this.restClient ||
+      new RingRestClient({
+        email,
+        password,
+        ...loginIdentity(this.homebridgeStoragePath),
+      })
     console.log(`Getting token for ${email}`)
 
     try {

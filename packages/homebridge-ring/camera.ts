@@ -1,6 +1,6 @@
 import { hap } from './hap.ts'
 import type { RingPlatformConfig } from './config.ts'
-import type { RingCamera } from 'ring-client-api'
+import { getUsableSnapshotUuid, type RingCamera } from 'ring-client-api'
 import { BaseDataAccessory } from './base-data-accessory.ts'
 import { filter, map, switchMap, throttleTime } from 'rxjs/operators'
 import { CameraSource } from './camera-source.ts'
@@ -104,6 +104,7 @@ export class Camera extends BaseDataAccessory<RingCamera> {
 
     if (device.hasLight && !config.hideCameraLight) {
       const lightTargetTimer = new TargetValueTimer<boolean>()
+      let lightTargetRequestId = 0
       this.registerCharacteristic({
         characteristicType: Characteristic.On,
         serviceType: Service.Lightbulb,
@@ -115,9 +116,15 @@ export class Camera extends BaseDataAccessory<RingCamera> {
           return value
         },
         setValue: (value: boolean) => {
+          const requestId = ++lightTargetRequestId
           // Allow 30 seconds for the light value to update in our status updates from Ring
           lightTargetTimer.setTarget(value, 30000)
-          return device.setLight(value)
+          return device.setLight(value).catch((e) => {
+            if (requestId === lightTargetRequestId) {
+              lightTargetTimer.reset()
+            }
+            throw e
+          })
         },
         requestUpdate: () => device.requestUpdate(),
       })
@@ -230,7 +237,9 @@ export class Camera extends BaseDataAccessory<RingCamera> {
       await Promise.race([
         firstValueFrom(
           this.device.onNewNotification.pipe(
-            filter((notification) => Boolean(notification.img?.snapshot_uuid)),
+            filter((notification) =>
+              Boolean(getUsableSnapshotUuid(notification.img?.snapshot_uuid)),
+            ),
           ),
         ),
         // wait up to 2 seconds for the second notification

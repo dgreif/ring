@@ -4,7 +4,6 @@ import { deviceTypesWithVolume } from './ring-types.ts'
 import { filter, map } from 'rxjs/operators'
 import type { Location } from './location.ts'
 import { Subscribed } from './subscribed.ts'
-import { logError } from './util.ts'
 
 export class RingDevice extends Subscribed {
   onData
@@ -93,7 +92,7 @@ export class RingDevice extends Subscribed {
   }
 
   sendCommand(commandType: string, data = {}) {
-    this.setInfo({
+    return this.setInfo({
       command: {
         v1: [
           {
@@ -102,7 +101,7 @@ export class RingDevice extends Subscribed {
           },
         ],
       },
-    }).catch(logError)
+    })
   }
 
   toString() {

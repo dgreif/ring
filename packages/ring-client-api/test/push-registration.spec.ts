@@ -18,6 +18,7 @@ describe('push token registration', () => {
   afterEach(() => {
     api?.disconnect()
     receivers.instances.length = 0
+    vi.restoreAllMocks()
   })
 
   function countRequests(
@@ -33,6 +34,7 @@ describe('push token registration', () => {
 
   async function createApi(
     requestImpl?: Parameters<typeof createMockRestClient>[0],
+    savedToken?: string,
   ) {
     const restClient = createMockRestClient((options) => {
       if (options.url === deviceApi('locations')) {
@@ -43,6 +45,12 @@ describe('push token registration', () => {
       }
       return requestImpl ? requestImpl(options) : Promise.resolve({})
     })
+    if (savedToken) {
+      restClient._internalOnly_pushNotificationCredentials = {
+        config: {},
+        fcm: { token: savedToken },
+      }
+    }
     api = new RingApi({ refreshToken: 'test-refresh' })
     ;(api as any).restClient = restClient
     const receiverCount = receivers.instances.length
@@ -50,6 +58,41 @@ describe('push token registration', () => {
     const receiver = receivers.instances[receiverCount]
     return { restClient, receiver }
   }
+
+  it.each([
+    ['no credentials event', undefined],
+    ['an installation refresh with the same token', 'token-1'],
+    ['a new delivery token', 'token-2'],
+  ] as const)('registers once on connect with %s', async (_, emittedToken) => {
+    if (emittedToken) {
+      vi.spyOn(PushReceiver.prototype, 'connect').mockImplementationOnce(() => {
+        receivers.instances[0].emitToken(emittedToken)
+        return Promise.resolve()
+      })
+    }
+    const { restClient } = await createApi(undefined, 'token-1'),
+      subscribeUrl = clientApi(`doorbots/${intercomDevice.id}/subscribe`)
+
+    // Drain queued registrations as well as the first subscription pass.
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(countRequests(restClient, clientApi('device'), 'PATCH')).toBe(1)
+    expect(restClient.request).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: clientApi('device'),
+        json: expect.objectContaining({
+          device: expect.objectContaining({
+            push_notification_token: emittedToken ?? 'token-1',
+          }),
+        }),
+      }),
+    )
+    expect(countRequests(restClient, subscribeUrl, 'POST')).toBe(1)
+
+    restClient.onSession.next({})
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(countRequests(restClient, clientApi('device'), 'PATCH')).toBe(2)
+    expect(countRequests(restClient, subscribeUrl, 'POST')).toBe(2)
+  })
 
   it('resubscribes enabled intercoms after the token is registered', async () => {
     const { restClient, receiver } = await createApi()

@@ -12,6 +12,9 @@
     "dev": "bash ./dev-homebridge.sh",
     "dev:run": "pnpm run dev"
   },
+  "allowScripts": {
+    "ffmpeg-for-homebridge": true
+  },
   "dependencies": {
     "@homebridge/camera-utils": "^3.0.0",
     "@homebridge/plugin-ui-utils": "^2.3.1",

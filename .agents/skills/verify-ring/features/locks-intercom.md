@@ -8,7 +8,7 @@ that fires when someone buzzes.
 
 - `lock-toggle` locks and unlocks: `Front Lock/LockTargetState` sends hub `lock.lock` / `lock.unlock`, confirmed in `Front Lock/LockCurrentState`.
 - `lock-battery` shows `Front Lock/Battery/BatteryLevel` from device data.
-- `intercom-unlock` buzzes the door: `Lobby Intercom/LockTargetState` UNSECURED sends `PUT /commands/v1/devices/<id>/device_rpc` with a JSON-RPC `unlock_door` request, then relocks itself.
+- `intercom-unlock` buzzes the door: `Lobby Intercom/LockTargetState` UNSECURED sends `PUT /commands/v1/devices/<id>/device_rpc` with a JSON-RPC `unlock_door` request, then resets the HomeKit state.
 - `intercom-buzz` fires `Lobby Intercom/Doorbell/ProgrammableSwitchEvent` and `Lobby Intercom/StatelessProgrammableSwitch/ProgrammableSwitchEvent` when someone buzzes.
 - `intercom-battery` shows `Lobby Intercom/Battery/BatteryLevel` from device data.
 
@@ -36,8 +36,14 @@ Preconditions:
 ## Gotchas
 
 - Locks confirm asynchronously. `wait` on `LockCurrentState` after `set`.
-- The intercom's unlock is momentary. The plugin shows UNSECURED, then
-  SECURED again after about 5 seconds, whether or not Ring confirmed.
+- The intercom's unlock is momentary. HomeKit shows UNSECURED when Ring
+  acknowledges the request, then returns to SECURED after about 5 seconds
+  without sending a lock command. SECURED is a logical state and does not
+  indicate whether the door is physically closed. Overlapping unlock writes
+  share one Ring request. A logical lock cancels the pending request so a
+  subsequent unlock can start immediately. A Ring error or 7.5-second
+  deadline is returned as a HomeKit write failure. Ring may still execute a
+  request it already received before cancellation.
 - Intercom buzzer presses are throttled to one per 15 seconds on the Doorbell
   service, like camera doorbells. The StatelessProgrammableSwitch isn't
   throttled.

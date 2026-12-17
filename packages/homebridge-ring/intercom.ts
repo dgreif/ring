@@ -6,6 +6,11 @@ import { BaseDataAccessory } from './base-data-accessory.ts'
 import { logError, logInfo } from 'ring-client-api/util'
 import { map, throttleTime } from 'rxjs/operators'
 
+type IntercomUnlockResponse = {
+  result?: { code?: number }
+  error?: { code?: number }
+}
+
 export class Intercom extends BaseDataAccessory<RingIntercom> {
   private unlocking = false
   private unlockTimeout?: ReturnType<typeof setTimeout>
@@ -25,7 +30,7 @@ export class Intercom extends BaseDataAccessory<RingIntercom> {
     this.accessory = accessory
     this.config = config
 
-    const { Characteristic, Service } = hap,
+    const { Characteristic, Service, HapStatusError, HAPStatus } = hap,
       lockService = this.getService(Service.LockMechanism),
       { LockCurrentState, LockTargetState, ProgrammableSwitchEvent } =
         Characteristic,
@@ -75,29 +80,73 @@ export class Intercom extends BaseDataAccessory<RingIntercom> {
       characteristicType: LockTargetState,
       serviceType: lockService,
       getValue: () => this.getLockState(),
-      setValue: async (state: number) => {
-        clearTimeout(this.unlockTimeout)
-
-        if (state === LockTargetState.UNSECURED) {
-          logInfo(`Unlocking ${device.name}`)
-          this.unlocking = true
-
-          const response = await device.unlock().catch((e) => {
-            logError(e)
-            this.unlocking = false
-          })
-          logInfo(`Unlock response: ${JSON.stringify(response)}`)
-
-          markAsUnlocked()
-        } else {
-          // If the user locks the door from the home app, we can't do anything but set the states back to "locked"
-          this.unlocking = false
-          lockService
-            .getCharacteristic(Characteristic.LockCurrentState)
-            .updateValue(this.getLockState())
-        }
-      },
     })
+
+    let pendingUnlock:
+      { controller: AbortController; request: Promise<void> } | undefined
+
+    const requestUnlock = async (signal: AbortSignal) => {
+      logInfo(`Unlocking ${device.name}`)
+
+      try {
+        const response = (await device.unlock(signal)) as
+          IntercomUnlockResponse | undefined
+        signal.throwIfAborted()
+        if (response?.error || response?.result?.code !== 0) {
+          const code = response?.error?.code ?? response?.result?.code
+          throw new Error(
+            `Ring Intercom unlock failed (code: ${code ?? 'missing'})`,
+          )
+        }
+      } catch (error) {
+        logError(error)
+        throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
+      }
+
+      markAsUnlocked()
+    }
+
+    // Wait for Ring before acknowledging the HomeKit write.
+    lockService
+      .getCharacteristic(LockTargetState)
+      .onGet(() => this.getLockState())
+      .onSet(async (state) => {
+        if (state === LockTargetState.SECURED) {
+          const previousUnlock = pendingUnlock
+          pendingUnlock = undefined
+          previousUnlock?.controller.abort(
+            new Error('Ring Intercom unlock superseded by a logical lock'),
+          )
+          clearTimeout(this.unlockTimeout)
+          this.unlocking = false
+          syncLockState()
+          return
+        }
+
+        if (!pendingUnlock) {
+          const controller = new AbortController(),
+            // Return a HAP error before Homebridge's write timeout.
+            timeout = setTimeout(() => {
+              controller.abort(new Error('Ring Intercom unlock timed out'))
+            }, 7500),
+            request = requestUnlock(controller.signal).finally(() => {
+              clearTimeout(timeout)
+            })
+          pendingUnlock = { controller, request }
+        }
+
+        const operation = pendingUnlock
+        try {
+          await operation.request
+          if (operation.controller.signal.aborted) {
+            throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
+          }
+        } finally {
+          if (pendingUnlock === operation) {
+            pendingUnlock = undefined
+          }
+        }
+      })
     lockService.setPrimaryService(true)
 
     // Doorbell Service

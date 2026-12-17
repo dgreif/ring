@@ -1,5 +1,13 @@
 # homebridge-ring
 
+## 15.0.1
+
+### Patch Changes
+
+- [#1953](https://github.com/dgreif/ring/pull/1953) [`2ee0ed6`](https://github.com/dgreif/ring/commit/2ee0ed672253f3dfd2df0886c3d7b6cdf6600ce6) Thanks [@dgreif](https://github.com/dgreif)! - Allow Homebridge UI installs on npm 12 to download the bundled FFmpeg binary.
+- Updated dependencies []:
+  - ring-client-api@15.0.1
+
 ## 15.0.0
 
 ### Major Changes

@@ -308,6 +308,7 @@ export class RingApi extends Subscribed {
       devicesById[intercom.id] = intercom
     }
 
+    let credentialsChanged = false
     pushReceiver.onCredentialsChanged(({ newCredentials }) => {
       if (this.disconnected) {
         return
@@ -316,7 +317,7 @@ export class RingApi extends Subscribed {
       // Store the new credentials in the rest client so that it can be used for subsequent restarts
       this.restClient._internalOnly_pushNotificationCredentials = newCredentials
 
-      // Send the new credentials to the server
+      credentialsChanged = true
       onPushNotificationToken.next(newCredentials.fcm.token)
     })
 
@@ -472,8 +473,10 @@ export class RingApi extends Subscribed {
       }
     })
 
-    // If we already have credentials and they haven't been changed during registration, use them immediately
+    // Refreshing the FCM installation can emit credentials with the same
+    // delivery token. Only use the saved token if the receiver stayed silent.
     if (
+      !credentialsChanged &&
       credentials &&
       credentials?.fcm?.token ===
         this.restClient._internalOnly_pushNotificationCredentials?.fcm?.token

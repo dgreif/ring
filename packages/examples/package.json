@@ -14,7 +14,7 @@
     "build": "tsc --noEmit"
   },
   "devDependencies": {
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "eslint": "10.16.0",
     "eslint-config-shared": "workspace:*",
     "ring-client-api": "workspace:*",

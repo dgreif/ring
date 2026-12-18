@@ -4,6 +4,7 @@ import { getUsableSnapshotUuid, type RingCamera } from 'ring-client-api'
 import { BaseDataAccessory } from './base-data-accessory.ts'
 import { filter, map, switchMap, throttleTime } from 'rxjs/operators'
 import { CameraSource } from './camera-source.ts'
+import { getCameraRotation } from './camera-rotation.ts'
 import type { PlatformAccessory } from 'homebridge'
 import { TargetValueTimer } from './target-value-timer.ts'
 import { delay, logError, logInfo } from 'ring-client-api/util'
@@ -27,7 +28,10 @@ export class Camera extends BaseDataAccessory<RingCamera> {
     this.device = device
     this.accessory = accessory
     this.config = config
-    this.cameraSource = new CameraSource(this.device)
+    this.cameraSource = new CameraSource(
+      this.device,
+      getCameraRotation(config, accessory.UUID),
+    )
 
     if (!hap.CameraController) {
       const error =

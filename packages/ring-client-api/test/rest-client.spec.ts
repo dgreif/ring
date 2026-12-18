@@ -1058,4 +1058,175 @@ describe('retries without a response', () => {
       vi.restoreAllMocks()
     }
   })
+
+  describe('maxRetries', () => {
+    it('stops retrying gateway timeouts after maxRetries', async () => {
+      let attempts = 0
+      server.use(
+        http.get('https://api.ring.com/device_info/v3/devices', () => {
+          attempts++
+          return HttpResponse.json({}, { status: 504 })
+        }),
+      )
+      vi.spyOn(util, 'logError').mockImplementation(() => {})
+      const delay = vi.spyOn(util, 'delay').mockResolvedValue(undefined)
+
+      try {
+        client = new RingRestClient({ refreshToken })
+        await expect(
+          client.request({
+            url: 'https://api.ring.com/device_info/v3/devices',
+            maxRetries: 1,
+          }),
+        ).rejects.toMatchObject({ response: { status: 504 } })
+
+        expect(attempts).toBe(2)
+        expect(delay.mock.calls.map(([ms]) => ms)).toEqual([5000])
+      } finally {
+        vi.restoreAllMocks()
+      }
+    })
+
+    it('stops retrying network errors after maxRetries', async () => {
+      let attempts = 0
+      server.use(
+        http.get('https://api.ring.com/device_info/v3/devices', () => {
+          attempts++
+          return HttpResponse.error()
+        }),
+      )
+      vi.spyOn(util, 'logError').mockImplementation(() => {})
+      vi.spyOn(util, 'logDebug').mockImplementation(() => {})
+      vi.spyOn(util, 'delay').mockResolvedValue(undefined)
+
+      try {
+        client = new RingRestClient({ refreshToken })
+        await expect(
+          client.request({
+            url: 'https://api.ring.com/device_info/v3/devices',
+            maxRetries: 1,
+          }),
+        ).rejects.toThrow()
+
+        expect(attempts).toBe(2)
+      } finally {
+        vi.restoreAllMocks()
+      }
+    })
+
+    it('shares one retry budget between gateway timeouts and network errors', async () => {
+      let attempts = 0
+      server.use(
+        http.get('https://api.ring.com/device_info/v3/devices', () => {
+          attempts++
+          return attempts === 1
+            ? HttpResponse.json({}, { status: 504 })
+            : HttpResponse.error()
+        }),
+      )
+      vi.spyOn(util, 'logError').mockImplementation(() => {})
+      vi.spyOn(util, 'logDebug').mockImplementation(() => {})
+      vi.spyOn(util, 'delay').mockResolvedValue(undefined)
+
+      try {
+        client = new RingRestClient({ refreshToken })
+        await expect(
+          client.request({
+            url: 'https://api.ring.com/device_info/v3/devices',
+            maxRetries: 1,
+          }),
+        ).rejects.toThrow()
+
+        // One retry in total: the 504 used it, so the network error is final
+        expect(attempts).toBe(2)
+      } finally {
+        vi.restoreAllMocks()
+      }
+    })
+
+    it('shares one retry budget between network errors and gateway timeouts', async () => {
+      let attempts = 0
+      server.use(
+        http.get('https://api.ring.com/device_info/v3/devices', () => {
+          attempts++
+          return attempts === 1
+            ? HttpResponse.error()
+            : HttpResponse.json({}, { status: 504 })
+        }),
+      )
+      vi.spyOn(util, 'logError').mockImplementation(() => {})
+      vi.spyOn(util, 'logDebug').mockImplementation(() => {})
+      vi.spyOn(util, 'delay').mockResolvedValue(undefined)
+
+      try {
+        client = new RingRestClient({ refreshToken })
+        await expect(
+          client.request({
+            url: 'https://api.ring.com/device_info/v3/devices',
+            maxRetries: 1,
+          }),
+        ).rejects.toMatchObject({ response: { status: 504 } })
+
+        // The network error used the retry, so the 504 is not retried
+        expect(attempts).toBe(2)
+      } finally {
+        vi.restoreAllMocks()
+      }
+    })
+
+    it('logs known Ring errors when the retry limit is reached', async () => {
+      let attempts = 0
+      server.use(
+        http.get('https://api.ring.com/device_info/v3/devices', () => {
+          attempts++
+          return HttpResponse.json({ errors: [7050] }, { status: 404 })
+        }),
+      )
+      const logError = vi.spyOn(util, 'logError').mockImplementation(() => {})
+      vi.spyOn(util, 'delay').mockResolvedValue(undefined)
+
+      try {
+        client = new RingRestClient({ refreshToken })
+        await expect(
+          client.request({
+            url: 'https://api.ring.com/device_info/v3/devices',
+            maxRetries: 1,
+          }),
+        ).rejects.toMatchObject({ response: { status: 404 } })
+
+        expect(attempts).toBe(2)
+        const messages = logError.mock.calls.map(([m]) => String(m))
+        expect(
+          messages.some((m) => m.includes('retry limit was reached')),
+        ).toBe(true)
+        expect(messages.some((m) => m.includes('unknown errors'))).toBe(false)
+      } finally {
+        vi.restoreAllMocks()
+      }
+    })
+
+    it('gives up on a request that never answers', async () => {
+      server.use(
+        http.get('https://api.ring.com/device_info/v3/devices', async () => {
+          await new Promise(() => {}) // never responds
+          return HttpResponse.json({})
+        }),
+      )
+      vi.spyOn(util, 'logError').mockImplementation(() => {})
+      vi.spyOn(util, 'logDebug').mockImplementation(() => {})
+
+      try {
+        client = new RingRestClient({ refreshToken })
+        await expect(
+          client.request({
+            url: 'https://api.ring.com/device_info/v3/devices',
+            maxRetries: 0,
+            timeout: 50,
+          }),
+        ).rejects.toThrow()
+      } finally {
+        vi.restoreAllMocks()
+      }
+    })
+  })
 })

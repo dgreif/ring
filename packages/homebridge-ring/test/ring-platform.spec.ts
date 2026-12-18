@@ -452,6 +452,25 @@ describe('RingPlatform', () => {
     )
   })
 
+  it('keeps cached accessories that were not found when shared discovery was incomplete', async () => {
+    const platform = createPlatform(),
+      cachedContact = createPlatformAccessory('Front Door', 'contact'),
+      sharedCamera = createPlatformAccessory('Shared Hallway', 'shared-cam')
+    platform.configureAccessory(cachedContact)
+    platform.configureAccessory(sharedCamera)
+    vi.spyOn(
+      RingApi.prototype,
+      'sharedDiscoveryIncomplete',
+      'get',
+    ).mockReturnValue(true)
+
+    locations = [fakeLocation([contact(), outlet()])]
+    await platform.connectToApi()
+
+    expect(registeredNames()).toEqual(['Lamp'])
+    expect(homebridge.unregisterPlatformAccessories).not.toHaveBeenCalled()
+  })
+
   it('persists refreshed tokens to the homebridge config', async () => {
     await createPlatform().connectToApi()
     const onRefreshTokenUpdated = (getLocations.mock.contexts[0] as any)

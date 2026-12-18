@@ -53,6 +53,10 @@ const fetchAgent = new Agent({
   clientApiBaseUrl = 'https://api.ring.com/clients_api/',
   deviceApiBaseUrl = 'https://api.ring.com/devices/v1/',
   commandsApiBaseUrl = 'https://api.ring.com/commands/v1/',
+  deviceInfoApiBaseUrl = 'https://api.ring.com/device_info/v3/',
+  locationInfoApiBaseUrl = 'https://api.ring.com/location_info/v3/',
+  evmApiBaseUrl = 'https://api.ring.com/evm/v3/',
+  shareServiceApiBaseUrl = 'https://api.ring.com/share_service/v2/',
   appApiBaseUrl = 'https://prd-api-us.prd.rings.solutions/api/v1/',
   apiVersion = 11
 
@@ -62,6 +66,22 @@ export function clientApi(path: string) {
 
 export function deviceApi(path: string) {
   return deviceApiBaseUrl + path
+}
+
+export function deviceInfoApi(path: string) {
+  return deviceInfoApiBaseUrl + path
+}
+
+export function locationInfoApi(path: string) {
+  return locationInfoApiBaseUrl + path
+}
+
+export function evmApi(path: string) {
+  return evmApiBaseUrl + path
+}
+
+export function shareServiceApi(path: string) {
+  return shareServiceApiBaseUrl + path
 }
 
 export function commandsApi(path: string) {
@@ -124,28 +144,37 @@ export function getRetryDelay(retryCount: number, random = Math.random) {
   return Math.round(minWait + (maxWait - minWait) * random())
 }
 
+// Network retries already used by a failed request, so that `maxRetries` is a
+// single budget shared with the retries in RingRestClient.request
+const networkRetriesUsed = new WeakMap<object, number>()
+
 async function requestWithRetry<T>(
-  requestOptions: RequestOptions & { url: string; allowNoResponse?: boolean },
+  requestOptions: RequestOptions & {
+    url: string
+    allowNoResponse?: boolean
+    maxRetries?: number
+  },
   retryCount = 0,
   retryOptions?: { signal: AbortSignal },
 ): Promise<T & ExtendedResponse> {
+  const { maxRetries, ...fetchOptions } = requestOptions
   try {
-    if (requestOptions.json || requestOptions.responseType === 'json') {
-      requestOptions.headers = {
-        ...requestOptions.headers,
+    if (fetchOptions.json || fetchOptions.responseType === 'json') {
+      fetchOptions.headers = {
+        ...fetchOptions.headers,
         'Content-Type': 'application/json',
         Accept: 'application/json',
       }
 
-      if (requestOptions.json) {
-        requestOptions.body = JSON.stringify(requestOptions.json)
+      if (fetchOptions.json) {
+        fetchOptions.body = JSON.stringify(fetchOptions.json)
       }
-      delete requestOptions.json
+      delete fetchOptions.json
     }
 
     const options = {
       ...defaultRequestOptions,
-      ...requestOptions,
+      ...fetchOptions,
       dispatcher: fetchAgent,
     }
 
@@ -196,7 +225,8 @@ async function requestWithRetry<T>(
     if (
       !e.response &&
       !requestOptions.allowNoResponse &&
-      !retryOptions?.signal.aborted
+      !retryOptions?.signal.aborted &&
+      (maxRetries === undefined || retryCount < maxRetries)
     ) {
       const retryDelay = getRetryDelay(retryCount)
       if (retryCount > 0) {
@@ -234,6 +264,9 @@ async function requestWithRetry<T>(
         await delay(retryDelay)
       }
       return requestWithRetry(requestOptions, retryCount + 1, retryOptions)
+    }
+    if (e !== null && typeof e === 'object') {
+      networkRetriesUsed.set(e, retryCount)
     }
     throw e
   }
@@ -613,8 +646,19 @@ export class RingRestClient {
       })
   }
 
+  /**
+   * Requests are retried until they succeed by default.  Pass `maxRetries`
+   * to bound the retries: network failures, gateway timeouts and retryable
+   * Ring errors share one budget, so `maxRetries: 1` means at most two
+   * attempts.  Each attempt is also limited by `timeout`.  Re-authenticating
+   * after a 401 and recreating a missing session are not counted, as before.
+   */
   async request<T = void>(
-    options: RequestOptions & { url: string; allowNoResponse?: boolean },
+    options: RequestOptions & {
+      url: string
+      allowNoResponse?: boolean
+      maxRetries?: number
+    },
   ): Promise<T & ExtendedResponse> {
     const hardwareId = await this.hardwareIdPromise,
       url = options.url! as string,
@@ -638,17 +682,30 @@ export class RingRestClient {
         },
       })
     } catch (e: any) {
-      const response = (e as ResponseError).response || {}
+      const response = (e as ResponseError).response || {},
+        remainingRetries =
+          options.maxRetries === undefined
+            ? undefined
+            : options.maxRetries -
+              ((e !== null && typeof e === 'object'
+                ? networkRetriesUsed.get(e)
+                : undefined) ?? 0),
+        canRetry = remainingRetries === undefined || remainingRetries > 0,
+        retryOptions = () => ({
+          ...options,
+          maxRetries:
+            remainingRetries === undefined ? undefined : remainingRetries - 1,
+        })
 
       if (response.status === 401) {
         await this.refreshAuth(requestAuth)
         return this.request(options)
       }
 
-      if (response.status === 504) {
+      if (response.status === 504 && canRetry) {
         // Gateway Timeout.  These should be recoverable, but wait a few seconds just to be on the safe side
         await delay(5000)
-        return this.request(options)
+        return this.request(retryOptions())
       }
 
       if (
@@ -662,19 +719,25 @@ export class RingRestClient {
             .filter((x?: string) => x)
             .join(', ')
 
-        if (errorText) {
+        if (errorText && canRetry) {
           logError(
             `http request failed.  ${url} returned errors: (${errorText}).  Trying again in 20 seconds`,
           )
 
           await delay(20000)
-          return this.request(options)
+          return this.request(retryOptions())
         }
-        logError(
-          `http request failed.  ${url} returned unknown errors: (${stringify(
-            errors,
-          )}).`,
-        )
+        if (errorText) {
+          logError(
+            `http request failed.  ${url} returned errors: (${errorText}).  Not retrying, the retry limit was reached`,
+          )
+        } else {
+          logError(
+            `http request failed.  ${url} returned unknown errors: (${stringify(
+              errors,
+            )}).`,
+          )
+        }
       }
 
       if (response.status === 404 && url.startsWith(clientApiBaseUrl)) {

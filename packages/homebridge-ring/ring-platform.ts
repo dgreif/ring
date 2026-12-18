@@ -42,7 +42,12 @@ import type {
   RefreshTokenAuth,
   RingRestClient,
 } from 'ring-client-api/rest-client'
-import { clearTimeouts, logInfo, useLogger } from 'ring-client-api/util'
+import {
+  clearTimeouts,
+  logError,
+  logInfo,
+  useLogger,
+} from 'ring-client-api/util'
 import type { BaseAccessory } from './base-accessory.ts'
 import { FloodFreezeSensor } from './flood-freeze-sensor.ts'
 import { FreezeSensor } from './freeze-sensor.ts'
@@ -592,13 +597,26 @@ export class RingPlatform implements DynamicPlatformPlugin {
     const previouslyBridgedCameraIds = new Set(
         previouslyBridgedCameras.map(({ UUID }) => UUID),
       ),
-      staleAccessories = cachedAccessoryIds
+      missingAccessories = cachedAccessoryIds
         .filter(
           (cachedId) =>
             !activeAccessoryIds.includes(cachedId) &&
             !previouslyBridgedCameraIds.has(cachedId),
         )
-        .map((id) => this.homebridgeAccessories[id])
+        .map((id) => this.homebridgeAccessories[id]),
+      // When devices shared with this account through Ring's user permissions
+      // could not be discovered, the missing accessories may still exist.  Keep
+      // them, along with their HomeKit rooms, names and automations, instead of
+      // removing them as stale.
+      keepMissingAccessories =
+        missingAccessories.length > 0 && ringApi.sharedDiscoveryIncomplete,
+      staleAccessories = keepMissingAccessories ? [] : missingAccessories
+
+    if (keepMissingAccessories) {
+      logError(
+        `Unable to discover devices shared with this account through Ring's user permissions.  Keeping ${missingAccessories.length} cached accessories that were not found instead of removing them.  They will be set up again once Ring can be reached, after Homebridge restarts.`,
+      )
+    }
 
     staleAccessories.forEach((staleAccessory) => {
       logInfo(
@@ -615,7 +633,13 @@ export class RingPlatform implements DynamicPlatformPlugin {
     }
 
     cachedAccessoryIds.forEach((cachedId) => {
-      if (!activeAccessoryIds.includes(cachedId)) {
+      if (
+        !activeAccessoryIds.includes(cachedId) &&
+        !(
+          keepMissingAccessories &&
+          missingAccessories.some(({ UUID }) => UUID === cachedId)
+        )
+      ) {
         delete this.homebridgeAccessories[cachedId]
       }
     })

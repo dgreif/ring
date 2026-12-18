@@ -348,6 +348,15 @@ export class RingCamera extends Subscribed {
   }
 
   get operatingOnBattery() {
+    if (this.sharedAccess) {
+      // device_info/v3 doesn't always report power_mode, and a wired camera
+      // can still report battery_life.  Unless a shared camera is known to be
+      // wired, assume it runs on battery so the snapshot battery drain
+      // safeguards stay on.  hasBattery (and so the HomeKit battery service)
+      // still requires a battery level that health confirms.
+      return this.data.settings?.power_mode !== 'wired'
+    }
+
     return this.hasBattery && this.data.settings.power_mode !== 'wired'
   }
 

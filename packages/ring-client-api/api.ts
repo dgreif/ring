@@ -47,6 +47,7 @@ import { Subscribed } from './subscribed.ts'
 import { PushReceiver } from '@eneris/push-receiver'
 import { RingIntercom } from './ring-intercom.ts'
 import JSONbig from 'json-bigint'
+import { normalizeSharedDeviceBattery } from './shared-device-api.ts'
 
 export interface RingApiOptions extends SessionOptions {
   locationIds?: string[]
@@ -70,6 +71,13 @@ function destroyPushReceiver(pushReceiver: PushReceiver) {
 
 class PushRegistrationCancelled extends Error {}
 
+// The v3 discovery requests are optional for accounts that own their devices,
+// so they must not hold up startup or polling the way the unbounded retries
+// used for required requests would during a v3 outage.
+const optionalRequestOptions = { maxRetries: 1, timeout: 10_000 },
+  sharedDiscoveryErrorMessage =
+    "Unable to reach Ring's location_info and device_info v3 endpoints, which are needed to find locations and devices shared with this account through Ring's user permissions.  This is usually a temporary Ring outage, so please try again later."
+
 export class RingApi extends Subscribed {
   public readonly restClient
   public readonly onRefreshTokenUpdated
@@ -78,9 +86,14 @@ export class RingApi extends Subscribed {
   private disconnected = false
   /**
    * Whether device_info/v3 returned devices shared through Ring's User
-   * Permissions.  Undefined until checked.  When false, polls skip the request.
+   * Permissions.  Undefined until a request succeeds.  When false, polls skip
+   * the request.
    */
   private hasSharedDevices?: boolean
+  private sharedLocationsRequestFailed = false
+  private sharedDevicesRequestFailed = false
+  private ownsLocations = false
+  private sharedDiscoveryFailed = false
 
   constructor(
     options: RingApiOptions & RefreshTokenAuth,
@@ -108,6 +121,17 @@ export class RingApi extends Subscribed {
     if (ffmpegPath) {
       setFfmpegPath(ffmpegPath)
     }
+  }
+
+  /**
+   * True when the requests that discover locations and devices shared with
+   * this account through Ring's User Permissions failed while building
+   * locations.  Locations and devices the account owns are complete, but
+   * shared ones may be missing, so a missing device should not be treated as
+   * removed from the account.
+   */
+  get sharedDiscoveryIncomplete() {
+    return this.sharedDiscoveryFailed
   }
 
   async fetchRingDevices() {
@@ -551,8 +575,8 @@ export class RingApi extends Subscribed {
     }
 
     if (this.hasSharedDevices === false) {
-      // Checked on the first fetch.  Skip the extra request when polling
-      // accounts that only have devices visible to the legacy endpoint.
+      // The first successful request found no shared devices.  Skip the extra
+      // request when polling accounts that only own their devices.
       return noSharedDevices
     }
 
@@ -563,11 +587,25 @@ export class RingApi extends Subscribed {
           await this.restClient.request<{
             devices?: SharedDeviceData[]
             device_operation_sets?: Record<string, Record<string, unknown>>
-          }>({ url: deviceInfoApi('devices') }),
-        sharedDevices = (devices || []).filter(
-          (device) => !knownIds.has(device.id) && device.owned !== true,
-        ),
+          }>({ url: deviceInfoApi('devices'), ...optionalRequestOptions }),
+        sharedDevices = (devices || [])
+          .filter((device) => !knownIds.has(device.id) && device.owned !== true)
+          .map(normalizeSharedDeviceBattery),
         access = new Map<number, SharedDeviceAccess>()
+
+      this.sharedDevicesRequestFailed = false
+
+      if (!sharedDevices.length) {
+        if (this.hasSharedDevices) {
+          // Keep polling.  Shared devices that are missing from this response
+          // are not updated, so they keep their current state until a later
+          // poll returns them again.
+          logDebug('device_info/v3 returned no shared devices')
+        } else {
+          this.hasSharedDevices = false
+        }
+        return noSharedDevices
+      }
 
       for (const device of sharedDevices) {
         const operations =
@@ -578,13 +616,12 @@ export class RingApi extends Subscribed {
         })
       }
 
-      this.hasSharedDevices = sharedDevices.length > 0
+      this.hasSharedDevices = true
       return { devices: sharedDevices, access }
     } catch (e) {
-      // rest-client already logged the failure.  Keep polling for shared
-      // devices that were found before, but don't retry on every poll for
-      // accounts that never had any.
-      this.hasSharedDevices ??= false
+      // rest-client already logged the failure.  Shared devices are not
+      // updated by this poll, and the request is tried again on the next one.
+      this.sharedDevicesRequestFailed = true
       logDebug('Failed to fetch devices from device_info/v3')
       logDebug(e)
       return noSharedDevices
@@ -601,10 +638,12 @@ export class RingApi extends Subscribed {
     try {
       const { user_locations: locations } = await this.restClient.request<{
         user_locations?: UserLocation[]
-      }>({ url: locationInfoApi('locations') })
+      }>({ url: locationInfoApi('locations'), ...optionalRequestOptions })
 
+      this.sharedLocationsRequestFailed = false
       return (locations || []).filter((l) => !knownIds.has(l.location_id))
     } catch (e) {
+      this.sharedLocationsRequestFailed = true
       logDebug('Failed to fetch locations from location_info/v3')
       logDebug(e)
       return []
@@ -620,7 +659,13 @@ export class RingApi extends Subscribed {
         ...(await this.fetchSharedRawLocations(legacyLocations || [])),
       ]
 
+    this.ownsLocations = Boolean(legacyLocations?.length)
+
     if (!rawLocations.length) {
+      if (this.sharedLocationsRequestFailed) {
+        throw new Error(sharedDiscoveryErrorMessage)
+      }
+
       throw new Error(
         'The Ring account which you used to generate a refresh token does not have any associated locations.  Please use an account that has access to at least one location.',
       )
@@ -644,6 +689,15 @@ export class RingApi extends Subscribed {
     const deviceData = await this.fetchRingDevices()
     if (this.disconnected) {
       return []
+    }
+
+    this.sharedDiscoveryFailed =
+      this.sharedLocationsRequestFailed || this.sharedDevicesRequestFailed
+
+    if (this.sharedDevicesRequestFailed && !this.ownsLocations) {
+      // Every location is shared, so without device_info/v3 there would be
+      // locations with no devices in them
+      throw new Error(sharedDiscoveryErrorMessage)
     }
 
     const {

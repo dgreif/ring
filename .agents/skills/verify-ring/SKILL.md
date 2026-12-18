@@ -288,8 +288,11 @@ They build on the fixtures in `packages/ring-client-api/test/fixtures`.
 - `cameras-only`: a location with cameras and no hub, which is the only setup
   where the plugin exposes the `<Location> Mode` security system.
 - `shared-location`: an account that owns nothing and has an Advanced role
-  on someone else's location (Ring's User Permissions). Its location and two
+  on someone else's location (Ring's User Permissions). Its location and three
   cameras only appear in the v3 `location_info` and `device_info` endpoints.
+  `Shared Hallway` is a wired Indoor Cam in the shape v3 reports for one (no
+  battery service), and `Shared Garage` is a battery camera whose level v3
+  reports only in `health.battery_percentage` (battery service at 65%).
   The legacy `clients_api` per-device endpoints answer 404 for them, except
   ding and motion subscriptions. Emitted dings and motions also appear in the
   fake `evm/v3/history`, and `share_service` recording downloads are served,

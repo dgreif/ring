@@ -39,7 +39,8 @@ Preconditions:
   `$R launch fake --restart --scenario cameras-only --platform-config '{"hideCameraLight":true,"hideCameraSirenSwitch":true,"hideDoorbellSwitch":true,"hideCameraMotionSensor":true,"hideInHomeDoorbellSwitch":true}'`.
 - Proof is in `$R ring-state --section events`.
 - Shared cameras: `$R launch fake --restart --scenario shared-location`.
-  `Shared Door` (doorbell) and `Shared Hallway` (indoor cam) are on a location
+  `Shared Door` (doorbell), `Shared Hallway` (wired indoor cam) and
+  `Shared Garage` (battery cam, `BatteryLevel` 65) are on a location
   shared with the account through Ring's User Permissions, so they are only
   discovered through the v3 endpoints. In the fake, ding, motion and
   snapshots behave as for owned cameras. On the real Ring cloud, an Advanced

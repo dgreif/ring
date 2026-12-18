@@ -23,6 +23,7 @@ import {
   onvifCamera,
   stickupCamera,
 } from './fixtures/ring-devices.ts'
+import { omit, sharedWiredIndoorCam } from './fixtures/shared-indoor-cam-v3.ts'
 
 // Locations and devices shared through Ring's User Permissions (Standard or
 // Advanced roles) are missing from the legacy endpoints, which return an
@@ -307,48 +308,249 @@ describe('locations and devices shared through user permissions', () => {
     expect(allCameras.map((c) => c.id).sort()).toEqual([6001, 6002])
   })
 
-  it('keeps working from the legacy endpoints when the v3 endpoints fail, without retrying on every poll', async () => {
+  it('starts from the legacy endpoints during a v3 outage, with bounded v3 requests', async () => {
+    const gatewayTimeout = () =>
+        Promise.reject(
+          Object.assign(new Error('Gateway Timeout'), {
+            response: { status: 504 },
+          }),
+        ),
+      restClient = createMockRestClient(({ url }) => {
+        switch (url) {
+          case deviceApi('locations'):
+            return Promise.resolve(locationsResponse)
+          case clientApi('ring_devices'):
+            return Promise.resolve(buildRingDevicesResponse())
+          case locationInfoApi('locations'):
+          case deviceInfoApi('devices'):
+            return gatewayTimeout()
+        }
+        return Promise.resolve({})
+      })
+    api = createApi(restClient)
+
+    const [location] = await api.getLocations()
+
+    expect(location.locationId).toBe(LOCATION_ID)
+    expect(location.cameras.map((c) => c.id)).toContain(doorbellCamera.id)
+    expect(location.cameras.some((c) => c.isShared)).toBe(false)
+
+    // RingRestClient retries without limit unless maxRetries is set, so the
+    // optional v3 requests must set it (see rest-client.spec.ts)
+    const v3Requests = restClient.request.mock.calls
+      .map(([options]: [{ url: string }]) => options)
+      .filter(({ url }: { url: string }) =>
+        [locationInfoApi('locations'), deviceInfoApi('devices')].includes(url),
+      )
+    expect(v3Requests).toHaveLength(2)
+    for (const options of v3Requests) {
+      expect(options).toMatchObject({
+        maxRetries: expect.any(Number),
+        timeout: expect.any(Number),
+      })
+    }
+  })
+
+  it('tries v3 again on the next poll when the first request failed', async () => {
+    let failV3 = true
+    const restClient = createMockRestClient(({ url }) => {
+      switch (url) {
+        case clientApi('ring_devices'):
+          return Promise.resolve(buildRingDevicesResponse())
+        case deviceInfoApi('devices'):
+          return failV3
+            ? Promise.reject(new Error('v3 unavailable'))
+            : Promise.resolve({ devices: [doorbellCamera] })
+      }
+      return Promise.resolve({})
+    })
+    api = createApi(restClient)
+
+    await api.fetchRingDevices()
+    failV3 = false
+    await api.fetchRingDevices() // succeeds with no shared devices
+    await api.fetchRingDevices() // so this poll skips v3
+
+    expect(countRequests(restClient, deviceInfoApi('devices'))).toBe(2)
+  })
+
+  it('starts an owner account during a v3 outage and reports shared discovery as incomplete', async () => {
     const restClient = createMockRestClient(({ url }) => {
       switch (url) {
         case deviceApi('locations'):
           return Promise.resolve(locationsResponse)
         case clientApi('ring_devices'):
           return Promise.resolve(buildRingDevicesResponse())
-        case locationInfoApi('locations'):
         case deviceInfoApi('devices'):
           return Promise.reject(new Error('v3 unavailable'))
+        case locationInfoApi('locations'):
+          return Promise.resolve({ user_locations: [sharedLocation] })
       }
       return Promise.resolve({})
     })
     api = createApi(restClient)
 
-    const [location] = await api.getLocations()
-    await api.fetchRingDevices()
+    const locations = await api.getLocations()
 
-    expect(location.locationId).toBe(LOCATION_ID)
-    expect(location.cameras.map((c) => c.id)).toContain(doorbellCamera.id)
-    expect(location.cameras.some((c) => c.isShared)).toBe(false)
-    expect(countRequests(restClient, deviceInfoApi('devices'))).toBe(1)
+    // Owned devices are complete.  The shared location is there, but its
+    // devices could not be discovered, so consumers must not treat them as
+    // removed.
+    expect(locations.map((l) => l.locationId)).toEqual([
+      LOCATION_ID,
+      SHARED_LOCATION_ID,
+    ])
+    expect(locations[0].cameras.map((c) => c.id)).toContain(doorbellCamera.id)
+    expect(api.sharedDiscoveryIncomplete).toBe(true)
   })
 
-  it('keeps polling shared devices after a failed v3 request', async () => {
+  it('reports shared discovery as complete when the v3 requests succeed', async () => {
+    api = createApi(sharedAccountRestClient())
+
+    await api.getLocations()
+
+    expect(api.sharedDiscoveryIncomplete).toBe(false)
+  })
+
+  it.each([
+    ['location_info', locationInfoApi('locations')],
+    ['device_info', deviceInfoApi('devices')],
+  ])(
+    'fails with a v3 outage error for a shared-only account when %s fails',
+    async (_, failingUrl) => {
+      api = createApi(
+        sharedAccountRestClient(({ url }) =>
+          url === failingUrl
+            ? Promise.reject(new Error('v3 unavailable'))
+            : undefined,
+        ),
+      )
+
+      await expect(api.getLocations()).rejects.toThrow(
+        /Unable to reach Ring's location_info and device_info v3 endpoints/,
+      )
+    },
+  )
+
+  it('returns no shared devices from a failed poll, and keeps polling', async () => {
     let failV3 = false
     const restClient = sharedAccountRestClient(({ url }) =>
-      failV3 && url === deviceInfoApi('devices')
-        ? Promise.reject(new Error('v3 unavailable'))
-        : undefined,
-    )
+        failV3 && url === deviceInfoApi('devices')
+          ? Promise.reject(new Error('v3 unavailable'))
+          : undefined,
+      ),
+      sharedCameraCounts: number[] = []
     api = createApi(restClient)
 
-    await api.fetchRingDevices()
-    failV3 = true
-    await api.fetchRingDevices()
-    failV3 = false
+    for (const fail of [false, true, false]) {
+      failV3 = fail
+      const { allCameras } = await api.fetchRingDevices()
+      sharedCameraCounts.push(allCameras.length)
+    }
+
+    // The failed poll doesn't re-apply old data.  Cameras that are missing
+    // from a poll aren't updated, so they keep their current state.
+    expect(sharedCameraCounts).toEqual([2, 0, 2])
+    expect(countRequests(restClient, deviceInfoApi('devices'))).toBe(3)
+  })
+
+  it('returns no shared devices from an empty poll, then picks up fresh data', async () => {
+    let response: 'devices' | 'empty' | 'updated' = 'devices'
+    const restClient = sharedAccountRestClient(({ url }) => {
+        if (url !== deviceInfoApi('devices') || response === 'devices') {
+          return undefined
+        }
+        return Promise.resolve(
+          response === 'empty'
+            ? { devices: [] }
+            : {
+                devices: [
+                  { ...sharedStickupCam, description: 'Renamed Hallway' },
+                ],
+                device_operation_sets: deviceOperationSets,
+              },
+        )
+      }),
+      sharedCameraCounts: number[] = []
+    api = createApi(restClient)
+
+    for (const next of ['devices', 'empty', 'updated'] as const) {
+      response = next
+      const { allCameras } = await api.fetchRingDevices()
+      sharedCameraCounts.push(allCameras.length)
+    }
     const { allCameras } = await api.fetchRingDevices()
 
-    expect(countRequests(restClient, deviceInfoApi('devices'))).toBe(3)
-    expect(allCameras.map((c) => c.id).sort()).toEqual([6001, 6002])
+    expect(sharedCameraCounts).toEqual([2, 0, 1])
+    expect(allCameras.map((c) => c.description)).toEqual(['Renamed Hallway'])
+    expect(countRequests(restClient, deviceInfoApi('devices'))).toBe(4)
   })
+
+  it('keeps shared cameras and their local state through failed and empty polls', async () => {
+    let response: 'devices' | 'fail' | 'empty' | 'updated' = 'devices'
+    const restClient = sharedAccountRestClient(({ url }) => {
+        if (url.includes('/floodlight_light_')) {
+          // Accept the light change; this test is about polls not reverting it
+          return Promise.resolve({})
+        }
+        if (url !== deviceInfoApi('devices') || response === 'devices') {
+          return undefined
+        }
+        if (response === 'fail') {
+          return Promise.reject(new Error('v3 unavailable'))
+        }
+        return Promise.resolve(
+          response === 'empty'
+            ? { devices: [] }
+            : {
+                devices: [
+                  {
+                    ...sharedStickupCam,
+                    description: 'Renamed Hallway',
+                    led_status: 'on',
+                  },
+                ],
+                device_operation_sets: deviceOperationSets,
+              },
+        )
+      }),
+      polls = () => countRequests(restClient, deviceInfoApi('devices')),
+      waitForPoll = async (after: number) => {
+        const deadline = Date.now() + 5000
+        while (polls() <= after) {
+          if (Date.now() > deadline) {
+            throw new Error('Timed out waiting for a poll')
+          }
+          await new Promise((resolve) => setTimeout(resolve, 20))
+        }
+        // Let the poll's response be applied
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+    api = new RingApi({
+      refreshToken: 'test-refresh',
+      // Above the 500 ms throttle on polls
+      cameraStatusPollingSeconds: 0.6,
+    })
+    ;(api as any).restClient = restClient
+
+    const [location] = await api.getLocations(),
+      camera = location.cameras.find((c) => c.id === sharedStickupCam.id)!
+
+    await camera.setLight(true)
+    expect(camera.data.led_status).toBe('on')
+
+    for (const next of ['fail', 'empty'] as const) {
+      response = next
+      await waitForPoll(polls())
+
+      // Still there, and the light isn't turned back off by old data
+      expect(location.cameras).toContain(camera)
+      expect(camera.data.led_status).toBe('on')
+    }
+
+    response = 'updated'
+    await waitForPoll(polls())
+    expect(camera.data.description).toBe('Renamed Hallway')
+  }, 15_000)
 
   it('groups shared onvif cameras and unknown kinds like the legacy endpoint', async () => {
     const sharedOnvif = { ...onvifCamera, id: 6004, owned: false },
@@ -656,6 +858,132 @@ describe('RingCamera endpoints', () => {
         ),
       ).toBe(false)
     })
+  })
+})
+
+describe('battery and power for shared cameras', () => {
+  let api: RingApi | undefined
+
+  afterEach(() => {
+    api?.disconnect()
+    api = undefined
+  })
+
+  async function discoverSharedCamera(device: Record<string, unknown>) {
+    const restClient = sharedAccountRestClient(({ url }) =>
+      url === deviceInfoApi('devices')
+        ? Promise.resolve({
+            devices: [device],
+            device_operation_sets: deviceOperationSets,
+          })
+        : undefined,
+    )
+    api = createApi(restClient)
+    const [camera] = await api.getCameras()
+    return camera
+  }
+
+  it('reads the battery level from health.battery_percentage when battery_life is missing', async () => {
+    const camera = await discoverSharedCamera({
+      ...omit(sharedStickupCam, 'battery_life'),
+      health: { ...sharedStickupCam.health, battery_percentage: 65 },
+    })
+
+    expect(camera.hasBattery).toBe(true)
+    expect(camera.batteryLevel).toBe(65)
+    expect(camera.operatingOnBattery).toBe(true)
+  })
+
+  it('reads a second battery and numeric strings, but never categories', async () => {
+    const camera = await discoverSharedCamera({
+      ...sharedStickupCam,
+      battery_life: undefined,
+      health: {
+        ...sharedStickupCam.health,
+        battery_percentage: '80',
+        second_battery_percentage: 30,
+      },
+    })
+    expect(camera.batteryLevel).toBe(30)
+
+    api?.disconnect()
+    const categoriesOnly = await discoverSharedCamera({
+      ...sharedStickupCam,
+      battery_life: undefined,
+      health: {
+        ...sharedStickupCam.health,
+        battery_percentage: 'good',
+        battery_percentage_category: 'good',
+      },
+    })
+    expect(categoriesOnly.hasBattery).toBe(false)
+  })
+
+  it('does not override legacy battery fields', async () => {
+    const camera = await discoverSharedCamera({
+      ...sharedStickupCam,
+      battery_life: '40',
+      health: { ...sharedStickupCam.health, battery_percentage: 65 },
+    })
+
+    expect(camera.batteryLevel).toBe(40)
+  })
+
+  it('keeps battery safeguards on for a wired camera whose power source v3 does not report', async () => {
+    // Real v3 shape: battery_life 100, battery categories "unknown", and no
+    // power_mode.  Health doesn't confirm a battery, so no battery level is
+    // reported (no HomeKit battery service), but snapshots are still treated
+    // as battery powered because the power source is unknown.
+    const camera = await discoverSharedCamera(sharedWiredIndoorCam)
+
+    expect(camera.isShared).toBe(true)
+    expect(camera.hasBattery).toBe(false)
+    expect(camera.batteryLevel).toBe(null)
+    expect(camera.operatingOnBattery).toBe(true)
+    expect(camera.canTakeSnapshotWhileRecording).toBe(false)
+  })
+
+  it('trusts power_mode when v3 reports it', async () => {
+    const wired = await discoverSharedCamera({
+      ...sharedWiredIndoorCam,
+      settings: { ...sharedWiredIndoorCam.settings, power_mode: 'wired' },
+    })
+    expect(wired.operatingOnBattery).toBe(false)
+
+    api?.disconnect()
+    // power_mode 'battery' keeps the safeguards on even when health doesn't
+    // confirm a battery level
+    const battery = await discoverSharedCamera({
+      ...sharedWiredIndoorCam,
+      settings: { ...sharedWiredIndoorCam.settings, power_mode: 'battery' },
+    })
+    expect(battery.hasBattery).toBe(false)
+    expect(battery.operatingOnBattery).toBe(true)
+  })
+
+  it('reports a shared battery at 0% instead of hiding it', async () => {
+    const camera = await discoverSharedCamera({
+      ...omit(sharedStickupCam, 'battery_life'),
+      health: { ...sharedStickupCam.health, battery_percentage: 0 },
+    })
+
+    expect(camera.hasBattery).toBe(true)
+    expect(camera.batteryLevel).toBe(0)
+  })
+
+  it('leaves owned cameras without power_mode unchanged', () => {
+    const camera = new RingCamera(
+      {
+        ...stickupCamera,
+        settings: omit(stickupCamera.settings, 'power_mode'),
+      } as any,
+      false,
+      createMockRestClient() as any,
+      false,
+    )
+
+    expect(camera.operatingOnBattery).toBe(camera.hasBattery)
+    camera.disconnect()
   })
 })
 

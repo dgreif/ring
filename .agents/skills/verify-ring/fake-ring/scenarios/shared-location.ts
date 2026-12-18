@@ -6,6 +6,10 @@ import {
   doorbellCamera,
   stickupCamera,
 } from '../../../../../packages/ring-client-api/test/fixtures/ring-devices.ts'
+import {
+  omit,
+  sharedWiredIndoorCam,
+} from '../../../../../packages/ring-client-api/test/fixtures/shared-indoor-cam-v3.ts'
 import { userLocation } from '../../../../../packages/ring-client-api/test/fixtures/locations.ts'
 import type { FakeScenario } from '../types.ts'
 
@@ -15,7 +19,7 @@ const locationId = 'loc-shared-001',
 export default function createScenario(): FakeScenario {
   return structuredClone({
     description:
-      'Account with an Advanced role on a location ("Shared Home") owned by someone else. The location and its two cameras only appear in the v3 endpoints.',
+      'Account with an Advanced role on a location ("Shared Home") owned by someone else. The location and its three cameras only appear in the v3 endpoints.',
     locations: [],
     ringDevices: {
       doorbots: [],
@@ -46,11 +50,29 @@ export default function createScenario(): FakeScenario {
         location_id: locationId,
       },
       {
-        ...stickupCamera,
+        // A wired Indoor Cam, as v3 reports it: battery_life 100 but no
+        // battery level in health, and no power_mode
+        ...sharedWiredIndoorCam,
         ...shared,
         id: 8002,
         description: 'Shared Hallway',
         location_id: locationId,
+      },
+      {
+        // A battery camera that v3 reports only through health
+        ...omit(stickupCamera, 'battery_life'),
+        ...shared,
+        id: 8003,
+        kind: 'cocoa_camera',
+        description: 'Shared Garage',
+        location_id: locationId,
+        external_connection: false,
+        health: {
+          ...stickupCamera.health,
+          device_type: 'cocoa_camera',
+          battery_percentage: 65,
+          battery_percentage_category: 'good',
+        },
       },
     ],
     locationModes: {

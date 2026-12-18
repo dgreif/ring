@@ -1,6 +1,8 @@
 ---
-"ring-client-api": minor
-"homebridge-ring": minor
+'ring-client-api': minor
+'homebridge-ring': minor
 ---
 
-Support locations and devices shared through Ring's User Permissions (Standard and Advanced roles). Accounts with only shared access used to fail with "does not have any associated locations", because the legacy endpoints don't return shared locations or devices. They are now discovered through the v3 `location_info` and `device_info` endpoints, and marked with `isShared`. For shared cameras and chimes, `getEvents()`, `getHealth()`, `getRecordingUrl()` and `location.getCameraEvents()` use the v3 endpoints that the Ring app uses, and cameras only subscribe to notifications when the role allows it (`canPerformOperation('device_alerts_manage')`). Adds `camera.getRecordingDownloadUrl()`, which works for any camera. Owned devices keep using the legacy endpoints as before. Accounts make two extra requests at startup (`location_info` and `device_info`), and no extra requests when polling unless shared devices were found. Health fields Ring doesn't report for shared devices are `null`, so some `ChimeHealth`/`CameraHealth` fields are now nullable. Shared intercoms are discovered but still use the legacy endpoints, which may not work for them.
+Support locations, cameras and chimes shared with your account through Ring's user permissions (Standard and Advanced roles). These accounts used to fail with "does not have any associated locations". Shared cameras now support events, health and recordings, and notifications when the role allows them. Owned devices work as before. Adds `camera.getRecordingDownloadUrl()`, `isShared`, `canPerformOperation()` and `api.sharedDiscoveryIncomplete`.
+
+Compatibility: several `ChimeHealth` and `CameraHealth` fields can now be `null`, because Ring doesn't report them for shared devices. Shared intercoms are not supported yet.

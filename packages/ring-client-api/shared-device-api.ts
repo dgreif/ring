@@ -10,11 +10,63 @@ import type {
   DingKind,
   EventHistoryEvent,
   EventHistoryResponse,
+  SharedDeviceData,
   SharedDeviceHealth,
 } from './ring-types.ts'
 import type { RingRestClient } from './rest-client.ts'
 import { deviceInfoApi, evmApi } from './rest-client.ts'
 import { logDebug } from './util.ts'
+
+function isMissing(value: unknown) {
+  return value === null || value === undefined
+}
+
+function parseBatteryPercentage(value: unknown) {
+  // Categories such as 'unknown' or 'good' are not levels
+  const level =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && /^\d+(\.\d+)?$/.test(value.trim())
+        ? Number(value)
+        : NaN
+
+  return Number.isFinite(level) ? level : null
+}
+
+/**
+ * device_info/v3 can report a battery level only as `health.battery_percentage`
+ * (and `second_battery_percentage`), without the legacy `battery_life` fields
+ * that RingCamera reads.  Copies numeric percentages into the missing legacy
+ * fields.  Legacy values are never overridden, and nothing is derived from
+ * category strings.
+ */
+export function normalizeSharedDeviceBattery(
+  device: SharedDeviceData,
+): SharedDeviceData {
+  const health = device.health as SharedDeviceHealth | undefined,
+    level = parseBatteryPercentage(health?.battery_percentage),
+    secondLevel = parseBatteryPercentage(health?.second_battery_percentage),
+    normalized = { ...device }
+
+  if (level !== null && isMissing(device.battery_life)) {
+    normalized.battery_life = level
+  }
+  if (secondLevel !== null && isMissing(device.battery_life_2)) {
+    normalized.battery_life_2 = secondLevel
+  }
+  if (
+    health &&
+    (level !== null || secondLevel !== null) &&
+    isMissing(health.battery_present)
+  ) {
+    // A reported percentage shows a battery is present.  Without this, a
+    // level of 0 would read as "no battery" in getBatteryLevel, hiding a dead
+    // battery.
+    normalized.health = { ...health, battery_present: true }
+  }
+
+  return normalized
+}
 
 /**
  * Maps an event from the v3 event history to the legacy CameraEvent shape.

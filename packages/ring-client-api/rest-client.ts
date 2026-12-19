@@ -50,6 +50,13 @@ const fetchAgent = new Agent({
     7062: 'UPDATING',
     7063: 'MAINTENANCE',
   },
+  retryableGetOptions = new Set([
+    'url',
+    'method',
+    'timeout',
+    'responseType',
+    'allowNoResponse',
+  ]),
   clientApiBaseUrl = 'https://api.ring.com/clients_api/',
   deviceApiBaseUrl = 'https://api.ring.com/devices/v1/',
   commandsApiBaseUrl = 'https://api.ring.com/commands/v1/',
@@ -128,6 +135,7 @@ async function requestWithRetry<T>(
   requestOptions: RequestOptions & { url: string; allowNoResponse?: boolean },
   retryCount = 0,
   retryOptions?: { signal: AbortSignal },
+  onNetworkRetry?: () => Promise<T & ExtendedResponse> | undefined,
 ): Promise<T & ExtendedResponse> {
   try {
     if (requestOptions.json || requestOptions.responseType === 'json') {
@@ -198,6 +206,11 @@ async function requestWithRetry<T>(
       !requestOptions.allowNoResponse &&
       !retryOptions?.signal.aborted
     ) {
+      const sharedRetry = onNetworkRetry?.()
+      if (sharedRetry) {
+        return sharedRetry
+      }
+
       const retryDelay = getRetryDelay(retryCount)
       if (retryCount > 0) {
         let detailedError = `Error: ${e.message}`
@@ -233,7 +246,12 @@ async function requestWithRetry<T>(
       } else {
         await delay(retryDelay)
       }
-      return requestWithRetry(requestOptions, retryCount + 1, retryOptions)
+      return requestWithRetry(
+        requestOptions,
+        retryCount + 1,
+        retryOptions,
+        onNetworkRetry,
+      )
     }
     throw e
   }
@@ -290,6 +308,7 @@ export class RingRestClient {
   private readonly authRetryController = new AbortController()
   private closed = false
   private timeouts: ReturnType<typeof setTimeout>[] = []
+  private readonly retryingGetRequests = new Map<string, Promise<unknown>>()
   private ensureOpen() {
     if (this.closed) {
       throw new Error('Ring client is disconnected')
@@ -613,8 +632,70 @@ export class RingRestClient {
       })
   }
 
-  async request<T = void>(
+  request<T = void>(
     options: RequestOptions & { url: string; allowNoResponse?: boolean },
+  ): Promise<T & ExtendedResponse> {
+    const retryKey = this.getRetryKey(options),
+      existingRetry = retryKey && this.retryingGetRequests.get(retryKey)
+
+    if (existingRetry) {
+      return existingRetry.then((response) =>
+        structuredClone(response),
+      ) as Promise<T & ExtendedResponse>
+    }
+
+    const requestHolder: { promise?: Promise<T & ExtendedResponse> } = {},
+      onNetworkRetry = () => {
+        if (!retryKey || !requestHolder.promise) {
+          return
+        }
+
+        const retryingRequest = this.retryingGetRequests.get(retryKey)
+        if (retryingRequest && retryingRequest !== requestHolder.promise) {
+          return retryingRequest.then((response) =>
+            structuredClone(response),
+          ) as Promise<T & ExtendedResponse>
+        }
+
+        if (!retryingRequest) {
+          this.retryingGetRequests.set(retryKey, requestHolder.promise)
+        }
+      },
+      requestPromise = this.requestInternal(options, onNetworkRetry)
+    requestHolder.promise = requestPromise
+    if (!retryKey) {
+      return requestPromise
+    }
+
+    return requestPromise.finally(() => {
+      if (this.retryingGetRequests.get(retryKey) === requestPromise) {
+        this.retryingGetRequests.delete(retryKey)
+      }
+    })
+  }
+
+  private getRetryKey(
+    options: RequestOptions & { url: string; allowNoResponse?: boolean },
+  ) {
+    if (
+      (options.method && options.method.toUpperCase() !== 'GET') ||
+      options.allowNoResponse ||
+      options.responseType === 'buffer' ||
+      Object.keys(options).some((key) => !retryableGetOptions.has(key))
+    ) {
+      return undefined
+    }
+
+    return JSON.stringify([
+      options.url,
+      options.timeout ?? defaultRequestOptions.timeout,
+      options.responseType ?? defaultRequestOptions.responseType,
+    ])
+  }
+
+  private async requestInternal<T = void>(
+    options: RequestOptions & { url: string; allowNoResponse?: boolean },
+    onNetworkRetry: () => Promise<T & ExtendedResponse> | undefined,
   ): Promise<T & ExtendedResponse> {
     const hardwareId = await this.hardwareIdPromise,
       url = options.url! as string,
@@ -628,27 +709,32 @@ export class RingRestClient {
       const authTokenResponse = await requestAuth
       this.ensureOpen()
 
-      return await requestWithRetry<T>({
-        ...options,
-        headers: {
-          ...options.headers,
-          authorization: `Bearer ${authTokenResponse.access_token}`,
-          hardware_id: hardwareId,
-          'User-Agent': 'android:com.ringapp',
+      return await requestWithRetry<T>(
+        {
+          ...options,
+          headers: {
+            ...options.headers,
+            authorization: `Bearer ${authTokenResponse.access_token}`,
+            hardware_id: hardwareId,
+            'User-Agent': 'android:com.ringapp',
+          },
         },
-      })
+        0,
+        undefined,
+        onNetworkRetry,
+      )
     } catch (e: any) {
       const response = (e as ResponseError).response || {}
 
       if (response.status === 401) {
         await this.refreshAuth(requestAuth)
-        return this.request(options)
+        return this.requestInternal(options, onNetworkRetry)
       }
 
       if (response.status === 504) {
         // Gateway Timeout.  These should be recoverable, but wait a few seconds just to be on the safe side
         await delay(5000)
-        return this.request(options)
+        return this.requestInternal(options, onNetworkRetry)
       }
 
       if (
@@ -668,7 +754,7 @@ export class RingRestClient {
           )
 
           await delay(20000)
-          return this.request(options)
+          return this.requestInternal(options, onNetworkRetry)
         }
         logError(
           `http request failed.  ${url} returned unknown errors: (${stringify(
@@ -686,7 +772,7 @@ export class RingRestClient {
           if (this.sessionPromise === initialSessionPromise) {
             this.refreshSession()
           }
-          return this.request(options)
+          return this.requestInternal(options, onNetworkRetry)
         }
 
         throw new Error(

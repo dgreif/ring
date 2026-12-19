@@ -905,6 +905,44 @@ describe('fetch', () => {
     }
   })
 
+  it('shares a network retry between identical GET requests', async () => {
+    const releaseRetry = Promise.withResolvers<void>(),
+      delaySpy = vi
+        .spyOn(util, 'delay')
+        .mockImplementation(() => releaseRetry.promise)
+    let requests = 0
+    server.use(
+      http.get('https://api.ring.com/clients_api/retry-coalesce', () => {
+        requests++
+        return requests <= 2
+          ? HttpResponse.error()
+          : HttpResponse.json({ ok: true })
+      }),
+    )
+    client = new RingRestClient({ refreshToken })
+    try {
+      const requestOptions = {
+          url: 'https://api.ring.com/clients_api/retry-coalesce',
+        },
+        first = client.request(requestOptions).catch((error: unknown) => error),
+        second = client.request(requestOptions).catch((error: unknown) => error)
+
+      await vi.waitFor(() => expect(requests).toBe(2))
+      await vi.waitFor(() => expect(delaySpy).toHaveBeenCalledTimes(1))
+      releaseRetry.resolve()
+
+      const [firstResult, secondResult] = await Promise.all([first, second])
+      expect(firstResult).toMatchObject({ ok: true })
+      expect(secondResult).toMatchObject({ ok: true })
+      expect(secondResult).not.toBe(firstResult)
+      expect(requests).toBe(3)
+    } finally {
+      releaseRetry.resolve()
+      delaySpy.mockRestore()
+      client.close()
+    }
+  })
+
   it('does not refresh again when an old 401 arrives after a successful refresh', async () => {
     const releaseOldResponse = Promise.withResolvers<void>(),
       oldRequestStarted = Promise.withResolvers<void>()

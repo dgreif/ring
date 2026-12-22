@@ -43,6 +43,28 @@ function sourceKeys(file: string, iface: string) {
   return [...(body?.[1] ?? '').matchAll(/^ {2}(\w+)\??:/gm)].map((m) => m[1])
 }
 
+interface LayoutNode {
+  key?: string
+  items?: (string | LayoutNode)[]
+}
+
+// `cameraOverrides[].hideLight` and `hideDeviceIds[]` belong to the top-level key
+function topLevelKey(key: string) {
+  return key.replace(/\[\].*$/, '')
+}
+
+function collectKeys(nodes: (string | LayoutNode)[], keys: string[] = []) {
+  for (const node of nodes) {
+    if (typeof node === 'string') {
+      keys.push(topLevelKey(node))
+      continue
+    }
+    if (node.key) keys.push(topLevelKey(node.key))
+    if (node.items) collectKeys(node.items, keys)
+  }
+  return keys
+}
+
 describe('config.schema.json', () => {
   const schema = JSON.parse(
       readFileSync(new URL('../config.schema.json', import.meta.url), 'utf8'),
@@ -73,5 +95,21 @@ describe('config.schema.json', () => {
     expect(
       schemaKeys.filter((k) => !schema.schema.properties[k].description),
     ).toEqual([])
+  })
+
+  it('shows every schema property in the layout', () => {
+    const layoutKeys = new Set(collectKeys(schema.layout)),
+      missing = Object.keys(schema.schema.properties).filter(
+        (key) => !layoutKeys.has(key),
+      )
+    expect(missing).toEqual([])
+  })
+
+  it('does not list unknown keys in the layout', () => {
+    const properties = Object.keys(schema.schema.properties),
+      unknown = collectKeys(schema.layout).filter(
+        (key) => !properties.includes(key),
+      )
+    expect(unknown).toEqual([])
   })
 })

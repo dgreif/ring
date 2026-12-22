@@ -38,8 +38,11 @@ import { Outlet } from './outlet.ts'
 import { Switch } from './switch.ts'
 import { Camera } from './camera.ts'
 import { PanicButtons } from './panic-buttons.ts'
-import type { RefreshTokenAuth } from 'ring-client-api/rest-client'
-import { logInfo, useLogger } from 'ring-client-api/util'
+import type {
+  RefreshTokenAuth,
+  RingRestClient,
+} from 'ring-client-api/rest-client'
+import { clearTimeouts, logInfo, useLogger } from 'ring-client-api/util'
 import type { BaseAccessory } from './base-accessory.ts'
 import { FloodFreezeSensor } from './flood-freeze-sensor.ts'
 import { FreezeSensor } from './freeze-sensor.ts'
@@ -64,6 +67,31 @@ const ignoreHiddenDeviceTypes: string[] = [
 
 export const platformName = 'Ring'
 export const pluginName = 'homebridge-ring'
+const initialConnectionRetryDelay = 5000,
+  maxConnectionRetryDelay = 5 * 60 * 1000
+
+function isTransientConnectionError(error: unknown) {
+  const seen = new Set<object>()
+  let current = error
+
+  while (current && typeof current === 'object' && !seen.has(current)) {
+    seen.add(current)
+    const { cause, response } = current as {
+        cause?: unknown
+        response?: { status?: unknown }
+      },
+      status = response?.status
+    if (
+      typeof status === 'number' &&
+      (status === 408 || status === 429 || status >= 500)
+    ) {
+      return true
+    }
+    current = cause
+  }
+
+  return false
+}
 
 export function getAccessoryClass(
   device: RingDevice,
@@ -144,21 +172,18 @@ export function getAccessoryClass(
   return null
 }
 
-function isRingUnreachableError(e: any) {
-  return (
-    /ENOTFOUND|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|Response code 5\d\d|\(HTTP 5\d\d\)/.test(
-      `${String(e?.message ?? e)} ${e?.code ?? ''} ${e?.cause?.code ?? ''}`,
-    ) ||
-    /^5\d\d$/.test(
-      String(e?.response?.statusCode ?? e?.response?.status ?? e?.status ?? ''),
-    )
-  )
-}
-
 export class RingPlatform implements DynamicPlatformPlugin {
   private readonly homebridgeAccessories: {
     [uuid: string]: PlatformAccessory
   } = {}
+  private connectionRetryAttempt = 0
+  private connectionRetryTimeout?: ReturnType<typeof setTimeout>
+  private connectionPromise?: Promise<void>
+  private activeRingApi?: RingApi
+  private restClient?: RingRestClient
+  private isShuttingDown = false
+  private isConnected = false
+  private lastPersistedRefreshToken?: string
 
   public log
   public config
@@ -172,6 +197,8 @@ export class RingPlatform implements DynamicPlatformPlugin {
     this.log = log
     this.config = config
     this.api = api
+    this.lastPersistedRefreshToken =
+      typeof config.refreshToken === 'string' ? config.refreshToken : undefined
 
     if (!config.disableLogs) {
       useLogger({
@@ -192,22 +219,134 @@ export class RingPlatform implements DynamicPlatformPlugin {
     config.cameraStatusPollingSeconds = config.cameraStatusPollingSeconds ?? 20
     config.locationModePollingSeconds = config.locationModePollingSeconds ?? 20
 
-    this.api.on('shutdown', () => {
-      this.shuttingDown = true
-    })
-
     this.api.on('didFinishLaunching', () => {
       this.log.debug('didFinishLaunching')
       if (config.refreshToken) {
-        this.connectWithRetry().catch((e) => this.log.error(e))
+        this.connectToApiOnLaunch()
       } else {
         this.log.warn(
           'Plugin is not configured. Visit https://github.com/dgreif/ring/tree/main/packages/homebridge-ring#homebridge-configuration for more information.',
         )
       }
     })
+    this.api.on('shutdown', () => this.shutdown())
 
     this.homebridgeAccessories = {}
+  }
+
+  private connectToApiOnLaunch() {
+    if (
+      this.isShuttingDown ||
+      this.isConnected ||
+      this.connectionRetryTimeout ||
+      this.connectionPromise
+    ) {
+      return
+    }
+
+    this.connectToApi()
+      .then(() => {
+        if (!this.isShuttingDown) {
+          this.connectionRetryAttempt = 0
+        }
+      })
+      .catch((e) => {
+        if (
+          /refresh token is not valid|corrupted/i.test(String(e?.message ?? e))
+        ) {
+          this.log.error(
+            'Ring rejected the saved refresh token. Open the Ring plugin settings in Homebridge, click "Generate New Refresh Token", save, and restart Homebridge. See https://github.com/dgreif/ring/wiki/Refresh-Tokens',
+          )
+          return
+        }
+
+        this.log.error('Error connecting to API')
+        this.log.error(e)
+
+        if (this.isShuttingDown || !isTransientConnectionError(e)) {
+          return
+        }
+
+        const delay = Math.min(
+          initialConnectionRetryDelay * 2 ** this.connectionRetryAttempt,
+          maxConnectionRetryDelay,
+        )
+        this.connectionRetryAttempt++
+        this.log.info(
+          `Retrying connection to Ring in ${Math.round(delay / 1000)} seconds`,
+        )
+        this.connectionRetryTimeout = setTimeout(() => {
+          this.connectionRetryTimeout = undefined
+          this.connectToApiOnLaunch()
+        }, delay)
+      })
+  }
+
+  private shutdown() {
+    this.isShuttingDown = true
+    if (this.connectionRetryTimeout) {
+      clearTimeout(this.connectionRetryTimeout)
+      this.connectionRetryTimeout = undefined
+    }
+
+    const ringApi = this.activeRingApi
+    this.activeRingApi = undefined
+    if (ringApi) {
+      ringApi.disconnect()
+    } else if (this.restClient) {
+      this.restClient.close()
+      clearTimeouts()
+    }
+  }
+
+  private isConnectionActive(ringApi: RingApi) {
+    return !this.isShuttingDown && this.activeRingApi === ringApi
+  }
+
+  private persistRefreshTokens(ringApi: RingApi) {
+    ringApi.onRefreshTokenUpdated.subscribe(
+      ({ oldRefreshToken, newRefreshToken }) => {
+        if (typeof oldRefreshToken !== 'string' || !oldRefreshToken) {
+          return
+        }
+        if (typeof newRefreshToken !== 'string') {
+          this.log.error('Received an invalid refreshed Ring token')
+          return
+        }
+
+        this.config.refreshToken = newRefreshToken
+        try {
+          const refreshTokenToReplace =
+            this.lastPersistedRefreshToken ?? oldRefreshToken
+          let hasRefreshToken = false
+          const updated = updateHomebridgeConfig(this.api, (configContents) => {
+            if (configContents.includes(refreshTokenToReplace)) {
+              hasRefreshToken = true
+              return configContents.replace(
+                refreshTokenToReplace,
+                newRefreshToken,
+              )
+            }
+            hasRefreshToken = configContents.includes(newRefreshToken)
+            return configContents
+          })
+          if (updated || hasRefreshToken) {
+            this.lastPersistedRefreshToken = newRefreshToken
+          } else {
+            this.log.warn(
+              'Could not find the previous Ring refresh token in Homebridge config to replace',
+            )
+          }
+        } catch (error) {
+          this.log.error('Failed to persist the refreshed Ring token')
+          this.log.error(
+            error instanceof Error
+              ? (error.stack ?? error.message)
+              : String(error),
+          )
+        }
+      },
+    )
   }
 
   configureAccessory(accessory: PlatformAccessory) {
@@ -218,118 +357,67 @@ export class RingPlatform implements DynamicPlatformPlugin {
     this.homebridgeAccessories[accessory.UUID] = accessory
   }
 
-  private shuttingDown = false
-
-  private handleConnectError(e: any) {
-    const message = String(e?.message ?? e)
-    if (/refresh token is not valid|corrupted/i.test(message)) {
-      this.log.error(
-        'Ring rejected the saved refresh token. Open the Ring plugin settings in Homebridge, click "Generate New Refresh Token", save, and restart Homebridge. See https://github.com/dgreif/ring/wiki/Refresh-Tokens',
-      )
-      return
-    }
-    if (isRingUnreachableError(e)) {
-      this.log.error(
-        this.config.retryConnectMinutes
-          ? 'Ring could not be reached. Will keep trying.'
-          : 'Ring could not be reached; devices will show No Response until Homebridge restarts.',
-      )
-      return
-    }
-    this.log.error('Error connecting to API')
-    this.log.error(e)
-  }
-
-  /**
-   * Connects to Ring. When `retryConnectMinutes` is set (default off) and Ring
-   * cannot be reached on the very first request (before any accessory exists),
-   * tries again with a growing wait, capped at that many minutes.
-   */
-  private async connectWithRetry() {
-    const maxWaitMinutes = Math.max(0, this.config.retryConnectMinutes ?? 0)
-    let waitMinutes = 1
-
-    for (;;) {
-      try {
-        await this.connectToApi()
-        return
-      } catch (e: any) {
-        this.handleConnectError(e)
-        if (!maxWaitMinutes || !e?.safeToRetry || this.shuttingDown) {
-          return
-        }
-        const wait = Math.min(waitMinutes, maxWaitMinutes)
-        this.log.info(`Retrying the Ring connection in ${wait} minute(s)`)
-        await new Promise((resolve) => {
-          setTimeout(resolve, wait * 60_000).unref()
-        })
-        waitMinutes *= 2
-      }
-    }
-  }
-
-  private persistRefreshTokens(ringApi: RingApi) {
-    let lastPersisted = this.config.refreshToken
-
-    ringApi.onRefreshTokenUpdated.subscribe(({ newRefreshToken }) => {
-      if (!lastPersisted || newRefreshToken === lastPersisted) {
-        return
-      }
-
-      try {
-        const replaced = updateHomebridgeConfig(this.api, (configContents) =>
-          configContents.replace(lastPersisted!, newRefreshToken),
-        )
-        if (replaced) {
-          lastPersisted = newRefreshToken
-          // a retry builds a new RingApi from config, so it must start from the saved token
-          this.config.refreshToken = newRefreshToken
-        } else {
-          this.log.warn(
-            'Could not find the previous refresh token in config.json to replace. If Ring stops connecting, generate a new refresh token in the plugin settings.',
-          )
-        }
-      } catch (e) {
-        this.log.error(
-          'Could not save the refreshed Ring token to config.json. If Ring stops connecting after a restart, generate a new refresh token in the plugin settings.',
-        )
-        this.log.error(e as any)
-      }
-    })
-  }
-
   async connectToApi() {
+    if (this.isShuttingDown) {
+      throw new Error('Cannot connect to Ring after Homebridge has shut down')
+    }
+    if (this.isConnected) {
+      return
+    }
+    if (this.connectionPromise) {
+      return this.connectionPromise
+    }
+
     const { api, config } = this,
-      systemId = getSystemId(api.user.storagePath()),
-      ringApi = new RingApi({
-        controlCenterDisplayName,
-        ...config,
-        systemId,
+      ringApi = new RingApi(
+        {
+          controlCenterDisplayName,
+          ...config,
+          systemId: getSystemId(api.user.storagePath()),
+        },
+        this.restClient,
+      )
+    this.activeRingApi = ringApi
+    if (!this.restClient) {
+      this.restClient = ringApi.restClient
+      this.persistRefreshTokens(ringApi)
+    }
+
+    const connectionPromise = this.configureAccessories(ringApi)
+      .then(() => {
+        if (this.isConnectionActive(ringApi)) {
+          this.isConnected = true
+        }
+      })
+      .catch((e) => {
+        if (this.activeRingApi === ringApi) {
+          this.activeRingApi = undefined
+          ringApi.disconnect({ preserveRestClient: true })
+        }
+        throw e
+      })
+      .finally(() => {
+        if (this.connectionPromise === connectionPromise) {
+          this.connectionPromise = undefined
+        }
       })
 
-    // Save rotated refresh tokens as soon as they appear. Subscribing only after
-    // device discovery could lose tokens rotated earlier, or when discovery fails.
-    this.persistRefreshTokens(ringApi)
+    this.connectionPromise = connectionPromise
+    await connectionPromise
+  }
 
-    let locations: Awaited<ReturnType<RingApi['getLocations']>>
-    try {
+  private async configureAccessories(ringApi: RingApi) {
+    const { api, config } = this,
       locations = await ringApi.getLocations()
-    } catch (e: any) {
-      // Nothing has been built yet, so a later retry is safe
-      if (isRingUnreachableError(e)) {
-        e.safeToRetry = true
-        try {
-          ringApi.disconnect()
-        } catch {
-          // already disconnected
-        }
-      }
-      throw e
+    if (!this.isConnectionActive(ringApi)) {
+      return
     }
 
     const cachedAccessoryIds = Object.keys(this.homebridgeAccessories),
+      accessoryCache = { ...this.homebridgeAccessories },
       platformAccessories: PlatformAccessory[] = [],
       externalAccessories: PlatformAccessory[] = [],
+      previouslyBridgedCameras: PlatformAccessory[] = [],
       activeAccessoryIds: string[] = []
 
     logInfo('Found the following locations:')
@@ -338,150 +426,178 @@ export class RingPlatform implements DynamicPlatformPlugin {
       logInfo(`  locationId: ${location.id} - ${location.name}`)
     })
 
-    await Promise.all(
+    const discoveredLocations = await Promise.all(
       locations.map(async (location) => {
-        const devices = await location.getDevices(),
-          { cameras, chimes, intercoms } = location,
-          allDevices = [...devices, ...cameras, ...chimes, ...intercoms],
-          securityPanel = devices.find(
-            (x) => x.deviceType === RingDeviceType.SecurityPanel,
-          ),
-          debugPrefix = debug ? 'TEST ' : '',
-          hapDevices = allDevices.map((device) => {
-            const isCamera = device instanceof RingCamera,
-              cameraIdDifferentiator = isCamera ? 'camera' : '', // this forces bridged cameras from old version of the plugin to be seen as "stale"
-              AccessoryClass = (
-                device instanceof RingCamera
-                  ? Camera
-                  : device instanceof RingChime
-                    ? Chime
-                    : device instanceof RingIntercom
-                      ? Intercom
-                      : getAccessoryClass(device)
-              ) as (new (...args: any[]) => BaseAccessory<any>) | null
-
-            return {
-              deviceType: device.deviceType as string,
-              device: device as any,
-              isCamera,
-              id: device.id.toString() + cameraIdDifferentiator,
-              name: device.name,
-              AccessoryClass,
-            }
-          }),
-          hideDeviceIds = config.hideDeviceIds || [],
-          onlyDeviceTypes = config.onlyDeviceTypes?.length
-            ? config.onlyDeviceTypes
-            : undefined
-
-        if (config.showPanicButtons && securityPanel) {
-          hapDevices.push({
-            deviceType: securityPanel.deviceType,
-            device: securityPanel,
-            isCamera: false,
-            id: securityPanel.id.toString() + 'panic',
-            name: 'Panic Buttons',
-            AccessoryClass: PanicButtons,
-          })
+        if (!this.isConnectionActive(ringApi)) {
+          return undefined
         }
-
-        if (
+        const devices = await location.getDevices()
+        if (!this.isConnectionActive(ringApi)) {
+          return undefined
+        }
+        const supportsLocationModes =
           config.locationModePollingSeconds &&
           (await location.supportsLocationModeSwitching())
-        ) {
-          hapDevices.push({
-            deviceType: 'location.mode',
-            device: location,
-            isCamera: false,
-            id: location.id + 'mode',
-            name: location.name + ' Mode',
-            AccessoryClass: LocationModeSwitch,
-          })
-        }
-
-        logInfo(
-          `Configuring ${cameras.length} cameras and ${hapDevices.length} devices for location "${location.name}" - locationId: ${location.id}`,
-        )
-        hapDevices.forEach(
-          ({ deviceType, device, isCamera, id, name, AccessoryClass }) => {
-            const uuid = hap.uuid.generate(debugPrefix + id),
-              displayName = debugPrefix + name
-
-            if (!AccessoryClass) {
-              if (!ignoreHiddenDeviceTypes.includes(deviceType)) {
-                logInfo(
-                  `Hidden accessory ${uuid} ${deviceType} ${displayName}: not supported by this plugin`,
-                )
-              }
-              return
-            }
-
-            if (
-              (config.hideLightGroups &&
-                deviceType === RingDeviceType.BeamsLightGroupSwitch) ||
-              hideDeviceIds.includes(uuid) ||
-              (onlyDeviceTypes && !onlyDeviceTypes.includes(deviceType))
-            ) {
-              if (!ignoreHiddenDeviceTypes.includes(deviceType)) {
-                logInfo(
-                  `Hidden accessory ${uuid} ${deviceType} ${displayName}: hidden by your settings (hideDeviceIds / onlyDeviceTypes / hideLightGroups)`,
-                )
-              }
-              return
-            }
-
-            if (isCamera && this.homebridgeAccessories[uuid]) {
-              // Camera was previously bridged.  Remove it from the platform so that it can be added as an external accessory
-              this.log.warn(
-                `Camera ${displayName} was previously bridged. You will need to manually pair it as a new accessory.`,
-              )
-              this.api.unregisterPlatformAccessories(pluginName, platformName, [
-                this.homebridgeAccessories[uuid],
-              ])
-              delete this.homebridgeAccessories[uuid]
-            }
-
-            const createHomebridgeAccessory = () => {
-                const accessory = new api.platformAccessory(
-                  displayName,
-                  uuid,
-                  isCamera
-                    ? hap.Categories.CAMERA
-                    : hap.Categories.SECURITY_SYSTEM,
-                )
-
-                if (isCamera) {
-                  logInfo(
-                    `Configured camera ${uuid} ${deviceType} ${displayName}`,
-                  )
-                  logInfo(
-                    `Camera ${displayName} is a separate accessory. In the Home app, add it with the Homebridge setup code (Add Accessory, then More options).`,
-                  )
-                  externalAccessories.push(accessory)
-                } else {
-                  logInfo(
-                    `Adding new accessory ${uuid} ${deviceType} ${displayName}`,
-                  )
-                  platformAccessories.push(accessory)
-                }
-
-                return accessory
-              },
-              homebridgeAccessory =
-                this.homebridgeAccessories[uuid] || createHomebridgeAccessory(),
-              accessory = new AccessoryClass(
-                device as any,
-                homebridgeAccessory,
-                config,
-              )
-            accessory.initBase()
-
-            this.homebridgeAccessories[uuid] = homebridgeAccessory
-            activeAccessoryIds.push(uuid)
-          },
-        )
+        return { location, devices, supportsLocationModes }
       }),
     )
+
+    if (!this.isConnectionActive(ringApi)) {
+      return
+    }
+
+    discoveredLocations.forEach((discovered) => {
+      if (!discovered) {
+        return
+      }
+      const { location, devices, supportsLocationModes } = discovered,
+        { cameras, chimes, intercoms } = location,
+        allDevices = [...devices, ...cameras, ...chimes, ...intercoms],
+        securityPanel = devices.find(
+          (x) => x.deviceType === RingDeviceType.SecurityPanel,
+        ),
+        debugPrefix = debug ? 'TEST ' : '',
+        hapDevices = allDevices.map((device) => {
+          const isCamera = device instanceof RingCamera,
+            cameraIdDifferentiator = isCamera ? 'camera' : '', // this forces bridged cameras from old version of the plugin to be seen as "stale"
+            AccessoryClass = (
+              device instanceof RingCamera
+                ? Camera
+                : device instanceof RingChime
+                  ? Chime
+                  : device instanceof RingIntercom
+                    ? Intercom
+                    : getAccessoryClass(device)
+            ) as (new (...args: any[]) => BaseAccessory<any>) | null
+
+          return {
+            deviceType: device.deviceType as string,
+            device: device as any,
+            isCamera,
+            id: device.id.toString() + cameraIdDifferentiator,
+            name: device.name,
+            AccessoryClass,
+          }
+        }),
+        hideDeviceIds = config.hideDeviceIds || [],
+        onlyDeviceTypes = config.onlyDeviceTypes?.length
+          ? config.onlyDeviceTypes
+          : undefined
+
+      if (config.showPanicButtons && securityPanel) {
+        hapDevices.push({
+          deviceType: securityPanel.deviceType,
+          device: securityPanel,
+          isCamera: false,
+          id: securityPanel.id.toString() + 'panic',
+          name: 'Panic Buttons',
+          AccessoryClass: PanicButtons,
+        })
+      }
+
+      if (supportsLocationModes) {
+        hapDevices.push({
+          deviceType: 'location.mode',
+          device: location,
+          isCamera: false,
+          id: location.id + 'mode',
+          name: location.name + ' Mode',
+          AccessoryClass: LocationModeSwitch,
+        })
+      }
+
+      logInfo(
+        `Configuring ${cameras.length} cameras and ${hapDevices.length} devices for location "${location.name}" - locationId: ${location.id}`,
+      )
+      hapDevices.forEach(
+        ({ deviceType, device, isCamera, id, name, AccessoryClass }) => {
+          const uuid = hap.uuid.generate(debugPrefix + id),
+            displayName = debugPrefix + name
+
+          if (!AccessoryClass) {
+            if (!ignoreHiddenDeviceTypes.includes(deviceType)) {
+              logInfo(
+                `Hidden accessory ${uuid} ${deviceType} ${displayName}: not supported by this plugin`,
+              )
+            }
+            return
+          }
+
+          if (
+            (config.hideLightGroups &&
+              deviceType === RingDeviceType.BeamsLightGroupSwitch) ||
+            hideDeviceIds.includes(uuid) ||
+            (onlyDeviceTypes && !onlyDeviceTypes.includes(deviceType))
+          ) {
+            if (!ignoreHiddenDeviceTypes.includes(deviceType)) {
+              logInfo(
+                `Hidden accessory ${uuid} ${deviceType} ${displayName}: hidden by your settings (hideDeviceIds / onlyDeviceTypes / hideLightGroups)`,
+              )
+            }
+            return
+          }
+
+          if (isCamera && accessoryCache[uuid]) {
+            // Camera was previously bridged.  Remove it from the platform so that it can be added as an external accessory
+            this.log.warn(
+              `Camera ${displayName} was previously bridged. You will need to manually pair it as a new accessory.`,
+            )
+            previouslyBridgedCameras.push(accessoryCache[uuid])
+            delete accessoryCache[uuid]
+          }
+
+          const createHomebridgeAccessory = () => {
+              const accessory = new api.platformAccessory(
+                displayName,
+                uuid,
+                isCamera
+                  ? hap.Categories.CAMERA
+                  : hap.Categories.SECURITY_SYSTEM,
+              )
+
+              if (isCamera) {
+                logInfo(
+                  `Configured camera ${uuid} ${deviceType} ${displayName}`,
+                )
+                logInfo(
+                  `Camera ${displayName} is a separate accessory. In the Home app, add it with the Homebridge setup code (Add Accessory, then More options).`,
+                )
+                externalAccessories.push(accessory)
+              } else {
+                logInfo(
+                  `Adding new accessory ${uuid} ${deviceType} ${displayName}`,
+                )
+                platformAccessories.push(accessory)
+              }
+
+              return accessory
+            },
+            homebridgeAccessory =
+              accessoryCache[uuid] || createHomebridgeAccessory(),
+            accessory = new AccessoryClass(
+              device as any,
+              homebridgeAccessory,
+              config,
+            )
+          accessory.initBase()
+
+          accessoryCache[uuid] = homebridgeAccessory
+          activeAccessoryIds.push(uuid)
+        },
+      )
+    })
+
+    if (!this.isConnectionActive(ringApi)) {
+      return
+    }
+
+    if (previouslyBridgedCameras.length) {
+      api.unregisterPlatformAccessories(
+        pluginName,
+        platformName,
+        previouslyBridgedCameras,
+      )
+    }
 
     if (platformAccessories.length) {
       api.registerPlatformAccessories(
@@ -495,9 +611,16 @@ export class RingPlatform implements DynamicPlatformPlugin {
       api.publishExternalAccessories(pluginName, externalAccessories)
     }
 
-    const staleAccessories = cachedAccessoryIds
-      .filter((cachedId) => !activeAccessoryIds.includes(cachedId))
-      .map((id) => this.homebridgeAccessories[id])
+    const previouslyBridgedCameraIds = new Set(
+        previouslyBridgedCameras.map(({ UUID }) => UUID),
+      ),
+      staleAccessories = cachedAccessoryIds
+        .filter(
+          (cachedId) =>
+            !activeAccessoryIds.includes(cachedId) &&
+            !previouslyBridgedCameraIds.has(cachedId),
+        )
+        .map((id) => this.homebridgeAccessories[id])
 
     staleAccessories.forEach((staleAccessory) => {
       logInfo(
@@ -512,5 +635,15 @@ export class RingPlatform implements DynamicPlatformPlugin {
         staleAccessories,
       )
     }
+
+    cachedAccessoryIds.forEach((cachedId) => {
+      if (!activeAccessoryIds.includes(cachedId)) {
+        delete this.homebridgeAccessories[cachedId]
+      }
+    })
+    activeAccessoryIds.forEach((activeAccessoryId) => {
+      this.homebridgeAccessories[activeAccessoryId] =
+        accessoryCache[activeAccessoryId]
+    })
   }
 }

@@ -24,6 +24,7 @@ function getCurrentState({ locked }: RingDeviceData) {
 
 export class Lock extends BaseDeviceAccessory {
   private targetState: any
+  private targetStateRequestId = 0
 
   public readonly device
   public readonly accessory
@@ -71,7 +72,8 @@ export class Lock extends BaseDeviceAccessory {
   }
 
   setTargetState(state: any) {
-    const {
+    const requestId = ++this.targetStateRequestId,
+      {
         Characteristic: { LockTargetState: State },
       } = hap,
       command = state === State.SECURED ? 'lock' : 'unlock'
@@ -79,7 +81,12 @@ export class Lock extends BaseDeviceAccessory {
     this.targetState =
       state === getCurrentState(this.device.data) ? undefined : state
 
-    return this.device.sendCommand(`lock.${command}`)
+    return this.device.sendCommand(`lock.${command}`).catch((error) => {
+      if (requestId === this.targetStateRequestId) {
+        this.targetState = undefined
+      }
+      throw error
+    })
   }
 
   getTargetState(data: RingDeviceData) {

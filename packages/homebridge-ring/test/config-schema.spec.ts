@@ -28,7 +28,6 @@ const configKeys = [
     'debug',
     'controlCenterDisplayName',
     'externalPorts',
-    'retryConnectMinutes',
   ],
   // In the TypeScript but deliberately not in the settings screen
   notInSchema = ['externalPorts', 'controlCenterDisplayName'],

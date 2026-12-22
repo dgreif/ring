@@ -33,7 +33,6 @@ export interface RingPlatformConfig extends RingApiOptions {
   onlyDeviceTypes?: string[]
   showPanicButtons?: boolean
   disableLogs?: boolean
-  retryConnectMinutes?: number
 }
 
 export function updateHomebridgeConfig(

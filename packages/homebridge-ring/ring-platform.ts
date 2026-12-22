@@ -58,6 +58,14 @@ import { Thermostat } from './thermostat.ts'
 import { UnknownZWaveSwitchSwitch } from './unknown-zwave-switch.ts'
 import { Intercom } from './intercom.ts'
 import { Valve } from './valve.ts'
+import type { StatusDevice } from './status-file.ts'
+import {
+  buildStatusFile,
+  classifyConnectError,
+  getPluginVersion,
+  readStatusFile,
+  writeStatusFile,
+} from './status-file.ts'
 import { findUnknownSettings, readSchemaKeys } from './unknown-settings.ts'
 
 const ignoreHiddenDeviceTypes: string[] = [
@@ -451,6 +459,39 @@ export class RingPlatform implements DynamicPlatformPlugin {
     this.homebridgeAccessories[accessory.UUID] = accessory
   }
 
+  /**
+   * Writes homebridge-ring-devices.json for the settings page. A failure to
+   * write must never affect the plugin, so it is only logged.
+   */
+  private writeStatus(
+    result: Parameters<typeof buildStatusFile>[0]['result'],
+    message?: string,
+    devices?: StatusDevice[],
+  ) {
+    try {
+      const storagePath = this.api.user.storagePath()
+      writeStatusFile(
+        storagePath,
+        buildStatusFile({
+          pluginVersion: getPluginVersion(),
+          result,
+          message,
+          devices,
+          previous: devices ? null : readStatusFile(storagePath),
+        }),
+      )
+    } catch (e: any) {
+      this.log.warn(
+        `Could not write homebridge-ring-devices.json: ${e?.message ?? e}`,
+      )
+    }
+  }
+
+  private writeConnectFailure(error: unknown) {
+    const { result, message } = classifyConnectError(error)
+    this.writeStatus(result, message)
+  }
+
   async connectToApi() {
     if (this.isShuttingDown) {
       throw new Error('Cannot connect to Ring after Homebridge has shut down')
@@ -462,7 +503,9 @@ export class RingPlatform implements DynamicPlatformPlugin {
       return this.connectionPromise
     }
 
-    const { api, config } = this,
+    const { api, config } = this
+    let ringApi: RingApi
+    try {
       ringApi = new RingApi(
         {
           controlCenterDisplayName,
@@ -471,6 +514,11 @@ export class RingPlatform implements DynamicPlatformPlugin {
         },
         this.restClient,
       )
+    } catch (e) {
+      // for example a saved token that is corrupted
+      this.writeConnectFailure(e)
+      throw e
+    }
     this.activeRingApi = ringApi
     if (!this.restClient) {
       this.restClient = ringApi.restClient
@@ -484,6 +532,11 @@ export class RingPlatform implements DynamicPlatformPlugin {
         }
       })
       .catch((e) => {
+        // Any failure, not only the first request, replaces what an earlier
+        // start recorded (such as a rejected token that has since been fixed)
+        if (this.isConnectionActive(ringApi)) {
+          this.writeConnectFailure(e)
+        }
         if (this.activeRingApi === ringApi) {
           this.activeRingApi = undefined
           ringApi.disconnect({ preserveRestClient: true })
@@ -540,7 +593,8 @@ export class RingPlatform implements DynamicPlatformPlugin {
       return
     }
 
-    const seenUuids = new Set<string>(),
+    const statusDevices: StatusDevice[] = [],
+      seenUuids = new Set<string>(),
       locationSummaries: {
         configured: number
         cameras: number
@@ -619,6 +673,18 @@ export class RingPlatform implements DynamicPlatformPlugin {
             displayName = debugPrefix + name
           seenUuids.add(uuid)
 
+          const statusDevice: StatusDevice = {
+            locationName: location.name,
+            name,
+            deviceType,
+            id: uuid,
+            isCamera,
+            status: 'unsupported',
+          }
+          if (!ignoreHiddenDeviceTypes.includes(deviceType)) {
+            statusDevices.push(statusDevice)
+          }
+
           if (!AccessoryClass) {
             summary.unsupported++
             if (!ignoreHiddenDeviceTypes.includes(deviceType)) {
@@ -636,6 +702,7 @@ export class RingPlatform implements DynamicPlatformPlugin {
             (onlyDeviceTypes && !onlyDeviceTypes.includes(deviceType))
           ) {
             summary.hidden++
+            statusDevice.status = 'hidden-by-settings'
             if (!ignoreHiddenDeviceTypes.includes(deviceType)) {
               logInfo(
                 `Hidden accessory ${uuid} ${deviceType} ${displayName}: hidden by your settings (hideDeviceIds / onlyDeviceTypes / hideLightGroups)`,
@@ -694,6 +761,7 @@ export class RingPlatform implements DynamicPlatformPlugin {
             accessoryCache[uuid] = homebridgeAccessory
             activeAccessoryIds.push(uuid)
             summary.configured++
+            statusDevice.status = 'in-homekit'
             if (isCamera) {
               summary.cameras++
             }
@@ -780,6 +848,8 @@ export class RingPlatform implements DynamicPlatformPlugin {
         staleAccessories,
       )
     }
+
+    this.writeStatus('ok', undefined, statusDevices)
 
     cachedAccessoryIds.forEach((cachedId) => {
       if (!activeAccessoryIds.includes(cachedId)) {

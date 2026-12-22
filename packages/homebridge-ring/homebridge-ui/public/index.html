@@ -1,3 +1,10 @@
+<div
+  id="ring-status-banner"
+  class="alert"
+  role="status"
+  style="display: none"
+></div>
+
 <button id="ring-new-token" class="btn btn-link m-0 p-0" style="display: none">
   <i class="fa fa-redo mr-2"></i>
   Generate New Refresh Token
@@ -25,6 +32,31 @@
     homebridge.toast.error('no ring-link-account-header element found!')
     throw new Error('no ring-link-account-header element found!')
   }
+
+  /**
+   * Show what the plugin recorded the last time it connected to Ring.
+   * The text and colour come from the server (status-banner.ts); only the
+   * time is formatted here, in the viewer's own time zone.
+   */
+  async function showStatusBanner() {
+    const element = document.getElementById('ring-status-banner')
+    if (!element) {
+      return
+    }
+
+    try {
+      /** @type {{ banner: { level: string, text: string, at?: string } }} */
+      const { banner } = await homebridge.request('/status')
+      const time = banner.at ? new Date(banner.at).toLocaleString() : ''
+      element.textContent = banner.text.replace('{time}', time)
+      element.className = `alert alert-${banner.level}`
+      element.style.setProperty('display', 'block')
+    } catch {
+      // The banner is optional, so a failure here must not break the settings page
+      element.style.setProperty('display', 'none')
+    }
+  }
+  showStatusBanner()
 
   newTokenButton.addEventListener('click', () => {
     showLoginForm()

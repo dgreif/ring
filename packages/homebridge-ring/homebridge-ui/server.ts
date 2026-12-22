@@ -15,6 +15,10 @@ import {
 } from './support-info.ts'
 import { messageForTokenError } from './error-messages.ts'
 import { controlCenterDisplayName, getSystemId } from '../config.ts'
+import { getBanner } from '../status-banner.ts'
+import type { DevicePickerRequest } from '../device-picker.ts'
+import { getDevicePickerView } from '../device-picker.ts'
+import { readStatusFile } from '../status-file.ts'
 
 interface LoginRequest {
   email: string
@@ -43,6 +47,8 @@ class PluginUiServer extends HomebridgePluginUiServer {
     this.onRequest('/send-code', this.generateCode)
     this.onRequest('/token', this.generateToken)
     this.onRequest('/support-info', this.supportInfo)
+    this.onRequest('/status', this.getStatus)
+    this.onRequest('/devices', this.getDevices)
 
     this.ready()
   }
@@ -56,6 +62,22 @@ class PluginUiServer extends HomebridgePluginUiServer {
       docker: isRunningInDocker(),
       config: payload?.config,
     })
+
+  /** Reads the file the plugin wrote at startup. A missing or corrupt file just means "nothing recorded yet". */
+  getStatus = () => {
+    const storagePath = this.homebridgeStoragePath,
+      status = storagePath ? readStatusFile(storagePath) : null
+    return { status, banner: getBanner(status) }
+  }
+
+  /** Reads the device list the plugin wrote at startup and applies a Hide/Show change to the list the page sends. Nothing is saved here; the page saves it. */
+  getDevices = (request: DevicePickerRequest = {}) => {
+    const storagePath = this.homebridgeStoragePath
+    return getDevicePickerView(
+      storagePath ? readStatusFile(storagePath) : null,
+      request,
+    )
+  }
 
   generateCode = async ({ email, password }: LoginRequest) => {
     console.log(`Logging in with email '${email}'`)

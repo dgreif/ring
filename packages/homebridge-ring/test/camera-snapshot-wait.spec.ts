@@ -72,4 +72,27 @@ describe('CameraSource snapshot waiting', () => {
 
     expect(callback).toHaveBeenCalledWith(expect.any(Error))
   })
+
+  it('keeps only one expiry timer, counted from the newest snapshot', async () => {
+    const getSnapshot = vi
+        .fn()
+        .mockResolvedValueOnce(Buffer.from('first'))
+        .mockResolvedValueOnce(Buffer.from('second')),
+      source = new CameraSource({
+        name: 'Front Door',
+        snapshotLifeTime: 1000,
+        getSnapshot,
+      } as any),
+      cached = () => (source as any).cachedSnapshot
+
+    await source.loadSnapshot()
+    await vi.advanceTimersByTimeAsync(60_000)
+    await source.loadSnapshot()
+
+    expect(vi.getTimerCount()).toBe(1)
+    await vi.advanceTimersByTimeAsync(120_999)
+    expect(cached()).toEqual(Buffer.from('second'))
+    await vi.advanceTimersByTimeAsync(1)
+    expect(cached()).toBeUndefined()
+  })
 })

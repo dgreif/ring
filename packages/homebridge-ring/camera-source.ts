@@ -355,6 +355,7 @@ export class CameraSource implements CameraStreamingDelegate {
   // Streams still waiting on Ring; `stopped` is set if HomeKit gives up first
   private preparing: { [sessionKey: string]: { stopped: boolean } } = {}
   private cachedSnapshot?: Buffer
+  private snapshotExpiry?: ReturnType<typeof setTimeout>
   private snapshotsFailing = false
   private ringCamera
 
@@ -445,7 +446,6 @@ export class CameraSource implements CameraStreamingDelegate {
     }
   }
 
-  fn = 1
   private async loadAndCacheSnapshot(imageUuid?: string) {
     const start = Date.now()
     logDebug(
@@ -462,11 +462,10 @@ export class CameraSource implements CameraStreamingDelegate {
       if (previousSnapshot !== newSnapshot) {
         // Keep the snapshots in cache 2 minutes longer than their lifetime
         // This allows users on LTE with wired camera to get snapshots each 60 second pull even though the cached snapshot is out of date
-        setTimeout(
+        clearTimeout(this.snapshotExpiry)
+        this.snapshotExpiry = setTimeout(
           () => {
-            if (this.cachedSnapshot === newSnapshot) {
-              this.cachedSnapshot = undefined
-            }
+            this.cachedSnapshot = undefined
           },
           this.ringCamera.snapshotLifeTime + 2 * 60 * 1000,
         )

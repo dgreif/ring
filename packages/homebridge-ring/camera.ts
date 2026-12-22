@@ -299,7 +299,12 @@ export class Camera extends BaseDataAccessory<RingCamera> {
     )
 
     try {
-      await this.cameraSource.loadSnapshot(imageUuid)
+      if (!(await this.cameraSource.loadSnapshotForEvent(imageUuid))) {
+        logInfo(
+          this.device.name +
+            ' Snapshot is still loading.  Sending event to HomeKit now',
+        )
+      }
     } catch {
       logInfo(
         this.device.name +

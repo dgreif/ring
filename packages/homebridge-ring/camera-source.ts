@@ -23,7 +23,12 @@ import {
   H264Profile,
   SRTPCryptoSuites,
 } from 'homebridge'
-import { logDebug, logError, logInfo } from 'ring-client-api/util'
+import {
+  delay as wait,
+  logDebug,
+  logError,
+  logInfo,
+} from 'ring-client-api/util'
 import { debounceTime, delay, take } from 'rxjs/operators'
 import { interval, merge, of, Subject } from 'rxjs'
 import { readFile } from 'fs'
@@ -59,6 +64,20 @@ function getSessionConfig(srtpOptions: SrtpOptions) {
     },
     profile: 1,
   }
+}
+
+// How long a motion or doorbell event waits for its snapshot
+const maxEventSnapshotWaitMs = 2000,
+  // How long HomeKit's snapshot request waits for one that is already loading
+  maxRequestSnapshotWaitMs = 3000,
+  placeholders: { [filePath: string]: Promise<Buffer> } = {}
+
+// The offline and blocked images never change, so read each one only once
+function readPlaceholder(filePath: string) {
+  return (placeholders[filePath] ??= readFileAsync(filePath).catch((e) => {
+    delete placeholders[filePath]
+    throw e
+  }))
 }
 
 class StreamingSessionWrapper {
@@ -385,6 +404,27 @@ export class CameraSource implements CameraStreamingDelegate {
     })
   }
 
+  private eventSnapshot?: Promise<unknown>
+
+  /**
+   * Loads the snapshot that goes with a motion or doorbell event, but waits only
+   * briefly so the event is not held up. Resolves false if it is still loading;
+   * a snapshot request from HomeKit then waits for it.
+   */
+  async loadSnapshotForEvent(imageUuid?: string) {
+    const load = this.loadSnapshot(imageUuid).finally(() => {
+      if (this.eventSnapshot === load) {
+        this.eventSnapshot = undefined
+      }
+    })
+    this.eventSnapshot = load
+
+    return await Promise.race([
+      load.then(() => true),
+      wait(maxEventSnapshotWaitMs).then(() => false),
+    ])
+  }
+
   private previousLoadSnapshotPromise?: Promise<any>
   async loadSnapshot(imageUuid?: string) {
     // cache a promise of the snapshot load
@@ -472,13 +512,13 @@ export class CameraSource implements CameraStreamingDelegate {
     }
   }
 
-  private getCurrentSnapshot() {
+  private async getCurrentSnapshot() {
     if (this.ringCamera.isOffline) {
-      return readFileAsync(cameraOfflinePath)
+      return readPlaceholder(cameraOfflinePath)
     }
 
     if (this.ringCamera.snapshotsAreBlocked) {
-      return readFileAsync(snapshotsBlockedPath)
+      return readPlaceholder(snapshotsBlockedPath)
     }
 
     logDebug(
@@ -487,8 +527,19 @@ export class CameraSource implements CameraStreamingDelegate {
       } for ${this.ringCamera.name}`,
     )
 
-    if (!this.ringCamera.hasSnapshotWithinLifetime) {
-      this.loadSnapshot().catch(logError)
+    // A snapshot for a new event is worth waiting for, even with an older one cached
+    let loading = this.eventSnapshot
+
+    if (!this.ringCamera.hasSnapshotWithinLifetime || !this.cachedSnapshot) {
+      const load = this.loadSnapshot()
+      load.catch(logError)
+      if (!this.cachedSnapshot) {
+        loading ??= load
+      }
+    }
+
+    if (loading) {
+      await Promise.race([loading, wait(maxRequestSnapshotWaitMs)])
     }
 
     // may or may not have a snapshot cached

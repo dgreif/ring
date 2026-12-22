@@ -84,12 +84,13 @@ describe('config', () => {
 
     expect(JSON.parse(readFileSync(join(dir, '.ring.json'), 'utf8'))).toEqual({
       systemId,
-      refreshToken: 'token-b',
-      replacedRefreshToken: 'token-a',
+      tokenBackups: [
+        { refreshToken: 'token-b', replacedRefreshToken: 'token-a' },
+      ],
     })
     expect(statSync(join(dir, '.ring.json')).mode & 0o777).toBe(0o600)
     expect(getSystemId(dir)).toBe(systemId)
-    expect(readRefreshTokenBackup(dir)).toEqual({
+    expect(readRefreshTokenBackup(dir, 'token-a')).toEqual({
       refreshToken: 'token-b',
       replacedRefreshToken: 'token-a',
     })
@@ -109,15 +110,18 @@ describe('config', () => {
   it('readRefreshTokenBackup treats a missing backup as none, and a bad one as a problem', () => {
     const onProblem = vi.fn()
 
-    expect(readRefreshTokenBackup(dir, onProblem)).toBeUndefined()
+    expect(readRefreshTokenBackup(dir, 'token-a', onProblem)).toBeUndefined()
     writeFileSync(join(dir, '.ring.json'), '{"systemId":"abc"}')
-    expect(readRefreshTokenBackup(dir, onProblem)).toBeUndefined()
+    expect(readRefreshTokenBackup(dir, 'token-a', onProblem)).toBeUndefined()
     expect(onProblem).not.toHaveBeenCalled()
 
     writeFileSync(join(dir, '.ring.json'), 'not json')
-    expect(readRefreshTokenBackup(dir, onProblem)).toBeUndefined()
-    writeFileSync(join(dir, '.ring.json'), '{"refreshToken":"only-one"}')
-    expect(readRefreshTokenBackup(dir, onProblem)).toBeUndefined()
+    expect(readRefreshTokenBackup(dir, 'token-a', onProblem)).toBeUndefined()
+    writeFileSync(
+      join(dir, '.ring.json'),
+      '{"tokenBackups":[{"refreshToken":"only-one"}]}',
+    )
+    expect(readRefreshTokenBackup(dir, 'token-a', onProblem)).toBeUndefined()
     expect(onProblem).toHaveBeenCalledTimes(2)
   })
 

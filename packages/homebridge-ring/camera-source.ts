@@ -333,6 +333,8 @@ class StreamingSessionWrapper {
 export class CameraSource implements CameraStreamingDelegate {
   public controller
   private sessions: { [sessionKey: string]: StreamingSessionWrapper } = {}
+  // Streams still waiting on Ring; `stopped` is set if HomeKit gives up first
+  private preparing: { [sessionKey: string]: { stopped: boolean } } = {}
   private cachedSnapshot?: Buffer
   private snapshotsFailing = false
   private ringCamera
@@ -522,14 +524,25 @@ export class CameraSource implements CameraStreamingDelegate {
     const start = Date.now()
     logInfo(`Preparing Live Stream for ${this.ringCamera.name}`)
 
+    const pending = { stopped: false }
+    this.preparing[request.sessionID] = pending
+
     try {
-      const liveCall = await this.ringCamera.startLiveCall(),
-        session = new StreamingSessionWrapper(
-          liveCall,
-          request,
-          this.ringCamera,
-          start,
-        )
+      const liveCall = await this.ringCamera.startLiveCall()
+
+      if (pending.stopped) {
+        // HomeKit no longer wants this stream, so do not leave the call running
+        liveCall.stop()
+        callback(new Error('Stream was stopped before it was ready'))
+        return
+      }
+
+      const session = new StreamingSessionWrapper(
+        liveCall,
+        request,
+        this.ringCamera,
+        start,
+      )
 
       this.sessions[request.sessionID] = session
 
@@ -561,6 +574,10 @@ export class CameraSource implements CameraStreamingDelegate {
       )
       logError(e)
       callback(e)
+    } finally {
+      if (this.preparing[request.sessionID] === pending) {
+        delete this.preparing[request.sessionID]
+      }
     }
   }
 
@@ -570,7 +587,17 @@ export class CameraSource implements CameraStreamingDelegate {
   ) {
     const sessionID = request.sessionID,
       session = this.sessions[sessionID],
-      requestType = request.type
+      requestType = request.type,
+      pending = this.preparing[sessionID]
+
+    if (requestType === 'stop' && !session && pending) {
+      logInfo(
+        `Live Stream for ${this.ringCamera.name} stopped before it was ready`,
+      )
+      pending.stopped = true
+      callback()
+      return
+    }
 
     if (!session) {
       callback(new Error('Cannot find session for stream ' + sessionID))

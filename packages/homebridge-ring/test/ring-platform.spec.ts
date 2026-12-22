@@ -905,7 +905,7 @@ describe('RingPlatform', () => {
     function writeBackup(backup: Record<string, unknown>) {
       writeFileSync(
         backupPath(),
-        JSON.stringify({ systemId: 'sys', ...backup }),
+        JSON.stringify({ systemId: 'sys', tokenBackups: [backup] }),
       )
     }
 
@@ -986,8 +986,9 @@ describe('RingPlatform', () => {
 
       expect(JSON.parse(readFileSync(backupPath(), 'utf8'))).toEqual({
         systemId,
-        refreshToken: 'token-b',
-        replacedRefreshToken: 'old-token',
+        tokenBackups: [
+          { refreshToken: 'token-b', replacedRefreshToken: 'old-token' },
+        ],
       })
       expect(statSync(backupPath()).mode & 0o777).toBe(0o600)
     })
@@ -999,9 +1000,55 @@ describe('RingPlatform', () => {
       rotate('token-b')
 
       expect(JSON.parse(readFileSync(backupPath(), 'utf8'))).toMatchObject({
-        refreshToken: 'token-b',
+        tokenBackups: [
+          { refreshToken: 'token-b', replacedRefreshToken: 'old-token' },
+        ],
+      })
+    })
+
+    it("keeps another account's backup", async () => {
+      writeBackup({
+        refreshToken: 'other-new',
+        replacedRefreshToken: 'other-old',
+      })
+      await createPlatform().connectToApi()
+      rotate('token-b')
+      ;(
+        getLocations.mock.contexts[0] as any
+      ).restClient.onRefreshTokenUpdated.next({
+        oldRefreshToken: 'token-b',
+        newRefreshToken: 'token-c',
+      })
+
+      expect(
+        JSON.parse(readFileSync(backupPath(), 'utf8')).tokenBackups,
+      ).toEqual([
+        { refreshToken: 'other-new', replacedRefreshToken: 'other-old' },
+        { refreshToken: 'token-c', replacedRefreshToken: 'token-b' },
+      ])
+    })
+
+    it('repairs config.json on a later rotation when the startup repair failed', async () => {
+      writeBackup({
+        refreshToken: 'token-c',
         replacedRefreshToken: 'old-token',
       })
+      // fail only the startup repair by making the path unusable
+      rmSync(configPath)
+      mkdirSync(configPath)
+      await start()
+      rmSync(configPath, { recursive: true })
+      writeFileSync(configPath, '{"refreshToken":"old-token"}')
+      ;(
+        getLocations.mock.contexts[0] as any
+      ).restClient.onRefreshTokenUpdated.next({
+        oldRefreshToken: 'token-c',
+        newRefreshToken: 'token-d',
+      })
+
+      expect(readFileSync(configPath, 'utf8')).toBe(
+        '{"refreshToken":"token-d"}',
+      )
     })
   })
 

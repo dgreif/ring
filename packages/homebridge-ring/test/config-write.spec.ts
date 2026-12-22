@@ -14,12 +14,16 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type * as FsModule from 'fs'
 import type { API } from 'homebridge'
-import { renameSync } from 'fs'
-import { updateHomebridgeConfig } from '../config.ts'
+import { accessSync, renameSync } from 'fs'
+import { removeLeftoverTempFiles, updateHomebridgeConfig } from '../config.ts'
 
 vi.mock('fs', async (importOriginal) => {
   const actual = await importOriginal<typeof FsModule>()
-  return { ...actual, renameSync: vi.fn(actual.renameSync) }
+  return {
+    ...actual,
+    accessSync: vi.fn(actual.accessSync),
+    renameSync: vi.fn(actual.renameSync),
+  }
 })
 
 describe('updateHomebridgeConfig writing', () => {
@@ -73,4 +77,26 @@ describe('updateHomebridgeConfig writing', () => {
       expect(readdirSync(dir)).toEqual(['config.json'])
     },
   )
+
+  it('writes a read-only file directly instead of replacing it', () => {
+    vi.mocked(accessSync).mockImplementationOnce(() => {
+      throw Object.assign(new Error('EACCES'), { code: 'EACCES' })
+    }) // root can write anything, so fake the check
+
+    updateHomebridgeConfig(homebridge, () => 'token-b')
+
+    expect(renameSync).not.toHaveBeenCalled()
+  })
+
+  it('removes temporary files left by a crash, and nothing else', () => {
+    writeFileSync(`${configPath}.123.tmp`, 'token-a')
+    writeFileSync(`${configPath}.backup`, 'keep')
+
+    removeLeftoverTempFiles(configPath)
+
+    expect(readdirSync(dir).sort()).toEqual([
+      'config.json',
+      'config.json.backup',
+    ])
+  })
 })

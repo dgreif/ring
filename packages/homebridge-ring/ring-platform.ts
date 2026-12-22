@@ -7,6 +7,7 @@ import {
   RingDeviceType,
   RingIntercom,
 } from 'ring-client-api'
+import { join } from 'node:path'
 import { hap } from './hap.ts'
 import type {
   API,
@@ -32,6 +33,7 @@ import {
   configContainsToken,
   isConfigWritable,
   readRefreshTokenBackup,
+  removeLeftoverTempFiles,
   saveRefreshTokenBackup,
   tokenFingerprint,
   updateHomebridgeConfig,
@@ -243,6 +245,8 @@ export class RingPlatform implements DynamicPlatformPlugin {
     this.api.on('didFinishLaunching', () => {
       this.log.debug('didFinishLaunching')
       if (config.refreshToken) {
+        removeLeftoverTempFiles(api.user.configPath())
+        removeLeftoverTempFiles(join(api.user.storagePath(), '.ring.json'))
         this.checkConfigWritable()
         this.useNewerBackupToken()
         logInfo(
@@ -348,19 +352,21 @@ export class RingPlatform implements DynamicPlatformPlugin {
    * The old token no longer works with Ring, so keeping it would mean a 401.
    */
   private useNewerBackupToken() {
-    const current = this.config.refreshToken,
-      backup = readRefreshTokenBackup(this.api.user.storagePath(), () =>
+    const current = this.config.refreshToken
+    if (!current) {
+      return
+    }
+
+    const backup = readRefreshTokenBackup(
+      this.api.user.storagePath(),
+      current,
+      () =>
         this.log.warn(
           'Could not read the Ring login token backup in .ring.json, so it will not be used. This is only a problem if config.json holds an out-of-date token.',
         ),
-      )
+    )
 
-    if (
-      !current ||
-      !backup ||
-      backup.replacedRefreshToken !== current ||
-      backup.refreshToken === current
-    ) {
+    if (!backup || backup.refreshToken === current) {
       return
     }
 

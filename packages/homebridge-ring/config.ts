@@ -2,7 +2,9 @@ import type { AlarmMode, RingApiOptions } from 'ring-client-api'
 import {
   accessSync,
   chmodSync,
+  chownSync,
   constants,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -12,7 +14,7 @@ import {
 } from 'fs'
 import type { API } from 'homebridge'
 import { createHash, randomBytes } from 'crypto'
-import { join } from 'path'
+import { basename, dirname, join } from 'path'
 
 const systemIdFileName = '.ring.json'
 export const controlCenterDisplayName = 'homebridge-ring'
@@ -46,29 +48,64 @@ export interface RingPlatformConfig extends RingApiOptions {
   showOfflineCameraFault?: boolean
 }
 
+function isWritable(filePath: string) {
+  try {
+    accessSync(filePath, constants.W_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /**
  * Writes to a temporary file in the same folder and renames it over the real
- * file, so a crash part-way through cannot leave a half-written config.json.
+ * file, so a crash part-way through cannot leave a half-written file.
  * Some setups cannot do that (for example a single file shared into Docker, which
  * cannot be replaced), so on any failure it writes straight to the file instead.
  */
-function writeConfigFile(requestedPath: string, contents: string) {
-  // If config.json is a link to another file, write to the file it points to,
+function writeFileSafely(
+  requestedPath: string,
+  contents: string,
+  newMode?: number,
+) {
+  // If the path is a link to another file, write to the file it points to,
   // so the link itself is kept and the real file stays up to date.
-  let configPath = requestedPath
+  let filePath = requestedPath
   try {
-    configPath = realpathSync(requestedPath)
+    filePath = realpathSync(requestedPath)
   } catch {
     // fall back to the path as given
   }
 
-  const tempPath = `${configPath}.${process.pid}.tmp`
+  let existing: ReturnType<typeof statSync> | undefined
+  try {
+    existing = statSync(filePath)
+  } catch {
+    // the file does not exist yet
+  }
+
+  // A rename would replace a file that was deliberately made read-only, so write
+  // straight to it and let that fail
+  if (existing && !isWritable(filePath)) {
+    writeFileSync(filePath, contents)
+    return
+  }
+
+  const tempPath = `${filePath}.${process.pid}.tmp`
 
   try {
-    const mode = statSync(configPath).mode & 0o777
+    const mode = newMode ?? (existing ? Number(existing.mode) & 0o777 : 0o600)
     writeFileSync(tempPath, contents, { mode })
     chmodSync(tempPath, mode) // the write above is subject to umask; this is not
-    renameSync(tempPath, configPath)
+    if (existing) {
+      try {
+        // keep the owner, for example when running as root on a mounted folder
+        chownSync(tempPath, Number(existing.uid), Number(existing.gid))
+      } catch {
+        // only root may give a file away; the new file is ours either way
+      }
+    }
+    renameSync(tempPath, filePath)
     return
   } catch {
     try {
@@ -78,7 +115,36 @@ function writeConfigFile(requestedPath: string, contents: string) {
     }
   }
 
-  writeFileSync(configPath, contents)
+  writeFileSync(filePath, contents)
+}
+
+/**
+ * Removes temporary files that a crash left behind between writing and renaming.
+ * They can hold a login token.
+ */
+export function removeLeftoverTempFiles(filePath: string) {
+  let target = filePath
+  try {
+    target = realpathSync(filePath)
+  } catch {
+    // fall back to the path as given
+  }
+
+  const directory = dirname(target),
+    prefix = `${basename(target)}.`
+
+  try {
+    for (const name of readdirSync(directory)) {
+      if (
+        name.startsWith(prefix) &&
+        /^\d+\.tmp$/.test(name.slice(prefix.length))
+      ) {
+        unlinkSync(join(directory, name))
+      }
+    }
+  } catch {
+    // tidying up is best effort
+  }
 }
 
 export function updateHomebridgeConfig(
@@ -90,7 +156,7 @@ export function updateHomebridgeConfig(
     updatedConfig = update(config)
 
   if (config !== updatedConfig) {
-    writeConfigFile(configPath, updatedConfig)
+    writeFileSafely(configPath, updatedConfig)
     return true
   }
 
@@ -107,12 +173,7 @@ export function tokenFingerprint(token: string) {
 
 /** True when config.json can be written to, so a new Ring token can be saved. */
 export function isConfigWritable(homebridge: API) {
-  try {
-    accessSync(homebridge.user.configPath(), constants.W_OK)
-    return true
-  } catch {
-    return false
-  }
+  return isWritable(homebridge.user.configPath())
 }
 
 /** Re-reads config.json from disk and says whether the given token is in it. */
@@ -130,11 +191,14 @@ function createSystemId() {
 
 interface RingContext {
   systemId: string
-  /** The newest Ring login token, kept as a backup in case config.json misses it. */
-  refreshToken?: string
-  /** The token that was in config.json when `refreshToken` replaced it. */
-  replacedRefreshToken?: string
+  /**
+   * The newest Ring login tokens, kept as a backup in case config.json misses
+   * one. There is one entry per Ring account (platform block).
+   */
+  tokenBackups?: RefreshTokenBackup[]
 }
+
+const maxTokenBackups = 5
 
 function ringContextPath(homebridgeStoragePath: string) {
   return join(homebridgeStoragePath, systemIdFileName)
@@ -142,9 +206,13 @@ function ringContextPath(homebridgeStoragePath: string) {
 
 /** Writes .ring.json so only its owner can read it (it holds a login token). */
 function writeRingContext(filePath: string, ringContext: RingContext) {
-  writeFileSync(filePath, JSON.stringify(ringContext), { mode: 0o600 })
-  // the mode above only applies to a new file, and is subject to umask
-  chmodSync(filePath, 0o600)
+  writeFileSafely(filePath, JSON.stringify(ringContext), 0o600)
+  try {
+    // covers the direct-write fallback on a file that already existed
+    chmodSync(filePath, 0o600)
+  } catch {
+    // the file belongs to another user; the contents are saved all the same
+  }
 }
 
 export function getSystemId(homebridgeStoragePath: string) {
@@ -177,6 +245,15 @@ export interface RefreshTokenBackup {
   replacedRefreshToken: string
 }
 
+function isRefreshTokenBackup(value: any): value is RefreshTokenBackup {
+  return (
+    typeof value?.refreshToken === 'string' &&
+    typeof value?.replacedRefreshToken === 'string' &&
+    Boolean(value.refreshToken) &&
+    Boolean(value.replacedRefreshToken)
+  )
+}
+
 /**
  * Keeps a copy of the newest Ring login token in .ring.json, with the token it
  * replaced, so a failed save to config.json can be repaired at the next start.
@@ -196,16 +273,32 @@ export function saveRefreshTokenBackup(
     // getSystemId has just written a good file, so this is not expected
   }
 
-  writeRingContext(filePath, { ...existing, ...backup, systemId })
+  // Drop this account's earlier entry (the same starting token, or the one this
+  // rotation follows on from) and leave other accounts' entries alone
+  const others = (
+    Array.isArray(existing.tokenBackups) ? existing.tokenBackups : []
+  ).filter(
+    (entry) =>
+      isRefreshTokenBackup(entry) &&
+      entry.replacedRefreshToken !== backup.replacedRefreshToken &&
+      entry.refreshToken !== backup.replacedRefreshToken,
+  )
+
+  writeRingContext(filePath, {
+    ...existing,
+    systemId,
+    tokenBackups: [...others, backup].slice(-maxTokenBackups),
+  })
 }
 
 /**
- * Reads the token backup from .ring.json. Returns undefined when there is no
- * backup. Calls `onProblem` once when the file cannot be read or the backup in
- * it is not usable, so the caller can log it.
+ * Returns the backup that replaced `currentToken`, if there is one. Calls
+ * `onProblem` once when the file cannot be read or what is in it is not usable,
+ * so the caller can log it.
  */
 export function readRefreshTokenBackup(
   homebridgeStoragePath: string,
+  currentToken: string,
   onProblem?: () => void,
 ): RefreshTokenBackup | undefined {
   const filePath = ringContextPath(homebridgeStoragePath)
@@ -221,17 +314,17 @@ export function readRefreshTokenBackup(
   }
 
   try {
-    const { refreshToken, replacedRefreshToken } = JSON.parse(text) ?? {}
-    if (refreshToken === undefined && replacedRefreshToken === undefined) {
+    const { tokenBackups } = JSON.parse(text) ?? {}
+    if (tokenBackups === undefined) {
       return undefined
     }
     if (
-      typeof refreshToken === 'string' &&
-      typeof replacedRefreshToken === 'string' &&
-      refreshToken &&
-      replacedRefreshToken
+      Array.isArray(tokenBackups) &&
+      tokenBackups.every(isRefreshTokenBackup)
     ) {
-      return { refreshToken, replacedRefreshToken }
+      return tokenBackups.find(
+        (entry) => entry.replacedRefreshToken === currentToken,
+      )
     }
   } catch {
     // falls through to the report below

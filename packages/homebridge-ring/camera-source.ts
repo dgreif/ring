@@ -587,9 +587,9 @@ export class CameraSource implements CameraStreamingDelegate {
   ) {
     const sessionID = request.sessionID,
       session = this.sessions[sessionID],
-      requestType = request.type
+      requestType = request.type,
+      pending = this.preparing[sessionID]
 
-    const pending = this.preparing[sessionID]
     if (requestType === 'stop' && !session && pending) {
       logInfo(
         `Live Stream for ${this.ringCamera.name} stopped before it was ready`,

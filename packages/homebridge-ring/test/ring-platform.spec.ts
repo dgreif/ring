@@ -5,6 +5,7 @@ import {
   rmSync,
   writeFileSync,
   mkdirSync,
+  statSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -28,6 +29,12 @@ import {
 import { RingRestClient } from 'ring-client-api/rest-client'
 import type { API, Logging, PlatformAccessory as HBAccessory } from 'homebridge'
 import { RingPlatform } from '../ring-platform.ts'
+import type * as ConfigModule from '../config.ts'
+import {
+  configContainsToken,
+  isConfigWritable,
+  tokenFingerprint,
+} from '../config.ts'
 import {
   createPlatformAccessory,
   createRingDevice,
@@ -82,6 +89,15 @@ vi.mock('../camera.ts', () => ({
     initBase() {}
   },
 }))
+
+vi.mock('../config.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof ConfigModule>()
+  return {
+    ...actual,
+    configContainsToken: vi.fn(actual.configContainsToken),
+    isConfigWritable: vi.fn(actual.isConfigWritable),
+  }
+})
 
 describe('RingPlatform', () => {
   let storagePath: string,
@@ -783,6 +799,217 @@ describe('RingPlatform', () => {
     expect(log.error).toHaveBeenCalledTimes(1)
     expect(log.error).toHaveBeenCalledWith(
       expect.stringContaining('Generate New Refresh Token'),
+    )
+  })
+
+  it('logs one plain error at startup when config.json is not writable, and carries on', async () => {
+    vi.mocked(isConfigWritable).mockReturnValueOnce(false) // root can write anything
+    createPlatform()
+    homebridge.emit('didFinishLaunching')
+    await vi.waitFor(() => expect(getLocations).toHaveBeenCalled())
+
+    expect(log.error).toHaveBeenCalledTimes(1)
+    const message = String(log.error.mock.calls[0][0])
+    expect(message).toContain(configPath)
+    expect(message).toContain('not writable')
+    expect(message).toContain('Docker')
+  })
+
+  it('does not warn at startup when config.json is writable, and logs the token fingerprint', async () => {
+    createPlatform({ disableLogs: false })
+    homebridge.emit('didFinishLaunching')
+    await vi.waitFor(() => expect(getLocations).toHaveBeenCalled())
+
+    expect(log.error).not.toHaveBeenCalled()
+    const lines = log.info.mock.calls.map((c) => String(c[0]))
+    expect(lines).toContain(
+      `Using the Ring login token saved in config.json (fingerprint ${tokenFingerprint('old-token')})`,
+    )
+    expect(lines.join('\n')).not.toContain('old-token')
+  })
+
+  it('logs the fingerprint when a rotated token is saved, never the token', async () => {
+    await createPlatform().connectToApi()
+    ;(
+      getLocations.mock.contexts[0] as any
+    ).restClient.onRefreshTokenUpdated.next({
+      oldRefreshToken: 'old-token',
+      newRefreshToken: 'secret-new-token',
+    })
+
+    expect(log.info).toHaveBeenCalledWith(
+      `Ring login token saved to config.json (fingerprint ${tokenFingerprint('secret-new-token')})`,
+    )
+    expect(JSON.stringify(log.info.mock.calls)).not.toContain(
+      'secret-new-token',
+    )
+    expect(log.warn).not.toHaveBeenCalled()
+  })
+
+  it('warns when the new token is not in config.json after saving', async () => {
+    await createPlatform().connectToApi()
+    // As if something outside the plugin put the old file back
+    vi.mocked(configContainsToken).mockReturnValueOnce(false)
+    ;(
+      getLocations.mock.contexts[0] as any
+    ).restClient.onRefreshTokenUpdated.next({
+      oldRefreshToken: 'old-token',
+      newRefreshToken: 'new-token',
+    })
+
+    expect(log.warn).toHaveBeenCalledWith(
+      expect.stringContaining('is not in config.json when read back'),
+    )
+  })
+
+  describe('token backup in .ring.json', () => {
+    const backupPath = () => join(storagePath, '.ring.json'),
+      rotate = (newRefreshToken: string) =>
+        (
+          getLocations.mock.contexts[0] as any
+        ).restClient.onRefreshTokenUpdated.next({
+          oldRefreshToken: 'old-token',
+          newRefreshToken,
+        }),
+      startToken = () =>
+        (getLocations.mock.contexts[0] as any).restClient.refreshToken
+
+    function writeBackup(backup: Record<string, unknown>) {
+      writeFileSync(
+        backupPath(),
+        JSON.stringify({ systemId: 'sys', ...backup }),
+      )
+    }
+
+    async function start() {
+      createPlatform()
+      homebridge.emit('didFinishLaunching')
+      await vi.waitFor(() => expect(getLocations).toHaveBeenCalled())
+    }
+
+    it('starts with the newer backup token when config.json still has the replaced one', async () => {
+      writeBackup({
+        refreshToken: 'token-c',
+        replacedRefreshToken: 'old-token',
+      })
+      await start()
+
+      expect(startToken()).toBe('token-c')
+      expect(readFileSync(configPath, 'utf8')).toBe(
+        '{"refreshToken":"token-c"}',
+      )
+      const lines = log.info.mock.calls.map((c) => String(c[0])).join('\n')
+      expect(lines).toContain('using the newer backup')
+      expect(lines).toContain(tokenFingerprint('token-c'))
+      expect(lines).not.toContain('token-c')
+      expect(lines).not.toContain('old-token')
+    })
+
+    it('still starts with the newer token when config.json cannot be updated', async () => {
+      writeBackup({
+        refreshToken: 'token-c',
+        replacedRefreshToken: 'old-token',
+      })
+      rmSync(configPath)
+      mkdirSync(configPath) // reading it as a file now fails
+      await start()
+
+      expect(startToken()).toBe('token-c')
+      expect(log.warn).toHaveBeenCalledWith(
+        expect.stringContaining('config.json could not be updated'),
+      )
+    })
+
+    it('does nothing when the backup does not replace the configured token', async () => {
+      writeBackup({
+        refreshToken: 'token-c',
+        replacedRefreshToken: 'some-other-token',
+      })
+      await start()
+
+      expect(startToken()).toBe('old-token')
+      expect(readFileSync(configPath, 'utf8')).toBe(
+        '{"refreshToken":"old-token"}',
+      )
+    })
+
+    it('ignores a corrupt backup, logs it once and carries on', async () => {
+      writeFileSync(backupPath(), '{not json')
+      await start()
+
+      expect(startToken()).toBe('old-token')
+      expect(
+        log.warn.mock.calls.filter((c) => String(c[0]).includes('.ring.json')),
+      ).toHaveLength(1)
+    })
+
+    it('ignores a backup with the wrong kind of values', async () => {
+      writeBackup({ refreshToken: 5, replacedRefreshToken: 'old-token' })
+      await start()
+
+      expect(startToken()).toBe('old-token')
+      expect(log.warn).toHaveBeenCalledTimes(1)
+    })
+
+    it('saves the newest token and the one it replaced, readable only by the owner, keeping the system id', async () => {
+      await createPlatform().connectToApi()
+      const systemId = JSON.parse(readFileSync(backupPath(), 'utf8')).systemId
+      rotate('token-b')
+
+      expect(JSON.parse(readFileSync(backupPath(), 'utf8'))).toEqual({
+        systemId,
+        refreshToken: 'token-b',
+        replacedRefreshToken: 'old-token',
+      })
+      expect(statSync(backupPath()).mode & 0o777).toBe(0o600)
+    })
+
+    it('keeps the backup even when config.json cannot be written', async () => {
+      await createPlatform().connectToApi()
+      rmSync(configPath)
+      mkdirSync(configPath)
+      rotate('token-b')
+
+      expect(JSON.parse(readFileSync(backupPath(), 'utf8'))).toMatchObject({
+        refreshToken: 'token-b',
+        replacedRefreshToken: 'old-token',
+      })
+    })
+  })
+
+  it('replaces every copy of the old token in config.json', async () => {
+    writeFileSync(
+      configPath,
+      '{"platforms":[{"refreshToken":"old-token"},{"refreshToken":"old-token","x":"old-token"}]}',
+    )
+    await createPlatform().connectToApi()
+    ;(
+      getLocations.mock.contexts[0] as any
+    ).restClient.onRefreshTokenUpdated.next({
+      oldRefreshToken: 'old-token',
+      newRefreshToken: 'new-token',
+    })
+
+    const saved = readFileSync(configPath, 'utf8')
+    expect(saved).not.toContain('old-token')
+    expect(saved.split('new-token')).toHaveLength(4)
+  })
+
+  it('still warns when the old token is not in config.json at all', async () => {
+    writeFileSync(configPath, '{"refreshToken":"something-else"}')
+    await createPlatform().connectToApi()
+    ;(
+      getLocations.mock.contexts[0] as any
+    ).restClient.onRefreshTokenUpdated.next({
+      oldRefreshToken: 'old-token',
+      newRefreshToken: 'new-token',
+    })
+
+    expect(log.warn).toHaveBeenCalledWith(
+      expect.stringContaining('Could not find the previous Ring refresh token'),
+    )
+    expect(readFileSync(configPath, 'utf8')).toBe(
+      '{"refreshToken":"something-else"}',
     )
   })
 })

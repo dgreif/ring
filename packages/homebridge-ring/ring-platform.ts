@@ -29,6 +29,11 @@ import {
   controlCenterDisplayName,
   debug,
   getSystemId,
+  configContainsToken,
+  isConfigWritable,
+  readRefreshTokenBackup,
+  saveRefreshTokenBackup,
+  tokenFingerprint,
   updateHomebridgeConfig,
 } from './config.ts'
 import { Beam } from './beam.ts'
@@ -222,6 +227,11 @@ export class RingPlatform implements DynamicPlatformPlugin {
     this.api.on('didFinishLaunching', () => {
       this.log.debug('didFinishLaunching')
       if (config.refreshToken) {
+        this.checkConfigWritable()
+        this.useNewerBackupToken()
+        logInfo(
+          `Using the Ring login token saved in config.json (fingerprint ${tokenFingerprint(config.refreshToken)})`,
+        )
         this.connectToApiOnLaunch()
       } else {
         this.log.warn(
@@ -303,6 +313,58 @@ export class RingPlatform implements DynamicPlatformPlugin {
     return !this.isShuttingDown && this.activeRingApi === ringApi
   }
 
+  /**
+   * Ring replaces the login token as it is used, and the new one is saved to
+   * config.json. Warn up front if that file cannot be written, but carry on.
+   */
+  private checkConfigWritable() {
+    if (!isConfigWritable(this.api)) {
+      this.log.error(
+        `The new Ring login token cannot be saved because ${this.api.user.configPath()} is not writable, so Homebridge will need a new token after the next restart. The usual cause is file permissions or a read-only Docker mount.`,
+      )
+    }
+  }
+
+  /**
+   * If config.json still holds a token that a newer one has replaced (the save
+   * to config.json failed, or the settings page wrote an old config back), use
+   * the newer token from the backup in .ring.json and try to fix config.json.
+   * The old token no longer works with Ring, so keeping it would mean a 401.
+   */
+  private useNewerBackupToken() {
+    const current = this.config.refreshToken,
+      backup = readRefreshTokenBackup(this.api.user.storagePath(), () =>
+        this.log.warn(
+          'Could not read the Ring login token backup in .ring.json, so it will not be used. This is only a problem if config.json holds an out-of-date token.',
+        ),
+      )
+
+    if (
+      !current ||
+      !backup ||
+      backup.replacedRefreshToken !== current ||
+      backup.refreshToken === current
+    ) {
+      return
+    }
+
+    const newer = backup.refreshToken,
+      note = `config.json holds an out-of-date Ring login token (fingerprint ${tokenFingerprint(current)}); using the newer backup (fingerprint ${tokenFingerprint(newer)}).`
+    this.config.refreshToken = newer
+
+    try {
+      updateHomebridgeConfig(this.api, (contents) =>
+        contents.split(current).join(newer),
+      )
+      this.lastPersistedRefreshToken = newer
+      this.log.info(`${note} config.json has been updated.`)
+    } catch {
+      this.log.warn(
+        `${note} config.json could not be updated, so this will happen again at the next restart.`,
+      )
+    }
+  }
+
   private persistRefreshTokens(ringApi: RingApi) {
     ringApi.onRefreshTokenUpdated.subscribe(
       ({ oldRefreshToken, newRefreshToken }) => {
@@ -319,19 +381,43 @@ export class RingPlatform implements DynamicPlatformPlugin {
           const refreshTokenToReplace =
             this.lastPersistedRefreshToken ?? oldRefreshToken
           let hasRefreshToken = false
+
+          // Keep a second copy first, so a failed save to config.json can be
+          // repaired at the next start
+          try {
+            saveRefreshTokenBackup(this.api.user.storagePath(), {
+              refreshToken: newRefreshToken,
+              replacedRefreshToken: refreshTokenToReplace,
+            })
+          } catch {
+            this.log.warn(
+              'Could not save the backup copy of the Ring login token in .ring.json.',
+            )
+          }
           const updated = updateHomebridgeConfig(this.api, (configContents) => {
             if (configContents.includes(refreshTokenToReplace)) {
               hasRefreshToken = true
-              return configContents.replace(
-                refreshTokenToReplace,
-                newRefreshToken,
-              )
+              // every copy of the old token (for example two Ring blocks)
+              // must change
+              return configContents
+                .split(refreshTokenToReplace)
+                .join(newRefreshToken)
             }
             hasRefreshToken = configContents.includes(newRefreshToken)
             return configContents
           })
           if (updated || hasRefreshToken) {
             this.lastPersistedRefreshToken = newRefreshToken
+            const fingerprint = tokenFingerprint(newRefreshToken)
+            if (configContainsToken(this.api, newRefreshToken)) {
+              this.log.info(
+                `Ring login token saved to config.json (fingerprint ${fingerprint})`,
+              )
+            } else {
+              this.log.warn(
+                `The new Ring login token (fingerprint ${fingerprint}) was written but is not in config.json when read back. If Ring stops connecting after a restart, generate a new refresh token in the plugin settings.`,
+              )
+            }
           } else {
             this.log.warn(
               'Could not find the previous Ring refresh token in Homebridge config to replace',

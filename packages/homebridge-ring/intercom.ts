@@ -83,6 +83,9 @@ export class Intercom extends BaseDataAccessory<RingIntercom> {
           this.unlocking = true
 
           const response = await device.unlock().catch((e) => {
+            logError(
+              `Could not change ${device.name} ${lockService.getCharacteristic(LockTargetState).displayName}: ${e?.message ?? e}`,
+            )
             logError(e)
             this.unlocking = false
           })

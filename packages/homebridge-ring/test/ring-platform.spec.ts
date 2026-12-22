@@ -90,6 +90,25 @@ vi.mock('../camera.ts', () => ({
   },
 }))
 
+const outletState = vi.hoisted(() => ({ broken: false }))
+
+vi.mock('../outlet.ts', async (importOriginal) => {
+  const original = await importOriginal<{
+    Outlet: new (...args: any[]) => any
+  }>()
+  return {
+    ...original,
+    Outlet: class extends original.Outlet {
+      constructor(...args: any[]) {
+        if (outletState.broken) {
+          throw new Error('boom')
+        }
+        super(...args)
+      }
+    },
+  }
+})
+
 vi.mock('../config.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof ConfigModule>()
   return {
@@ -1010,6 +1029,103 @@ describe('RingPlatform', () => {
     )
     expect(readFileSync(configPath, 'utf8')).toBe(
       '{"refreshToken":"something-else"}',
+    )
+  })
+
+  it('warns about hideDeviceIds entries that match no device, and only those', async () => {
+    const platform = createPlatform({
+      hideDeviceIds: [hap.uuid.generate('contact'), 'not-a-real-id'],
+    })
+    locations = [fakeLocation([contact()])]
+    await platform.connectToApi()
+
+    const warnings = log.warn.mock.calls.map((c) => String(c[0]))
+    expect(warnings.some((w) => w.includes('"not-a-real-id"'))).toBe(true)
+    expect(
+      warnings.filter((w) => w.includes('matches no device')),
+    ).toHaveLength(1)
+  })
+
+  it('skips a device that cannot be set up and keeps its cached tile', async () => {
+    outletState.broken = true
+    try {
+      const platform = createPlatform(),
+        cachedOutlet = createPlatformAccessory('Lamp', 'outlet')
+      platform.configureAccessory(cachedOutlet)
+
+      locations = [fakeLocation([contact(), outlet()])]
+      await platform.connectToApi()
+
+      expect(registeredNames()).toEqual(['Front Door'])
+      expect(log.error).toHaveBeenCalledWith(
+        'Could not set up Lamp (switch): boom; skipping it',
+      )
+      expect(homebridge.unregisterPlatformAccessories).not.toHaveBeenCalled()
+    } finally {
+      outletState.broken = false
+    }
+  })
+
+  it('does not register a new device whose setup failed', async () => {
+    outletState.broken = true
+    try {
+      locations = [fakeLocation([contact(), outlet()])]
+      await createPlatform().connectToApi()
+
+      expect(registeredNames()).toEqual(['Front Door'])
+    } finally {
+      outletState.broken = false
+    }
+  })
+
+  it('keeps the device name when pruning an unused service', async () => {
+    const platform = createPlatform({ disableLogs: false }),
+      cachedContact = createPlatformAccessory('Front Door', 'contact')
+    cachedContact.addService(hap.Service.Lightbulb, 'Leftover')
+    platform.configureAccessory(cachedContact)
+
+    locations = [fakeLocation([contact()])]
+    await platform.connectToApi()
+
+    expect(log.info).toHaveBeenCalledWith(
+      expect.stringMatching(/Pruning unused service .* from Front Door/),
+    )
+  })
+
+  it('logs one summary line per location', async () => {
+    const platform = createPlatform({
+        disableLogs: false,
+        hideDeviceIds: [hap.uuid.generate('outlet')],
+      }),
+      camera = Object.create(RingCamera.prototype, {
+        id: { value: 1002 },
+        name: { value: 'Garage Cam' },
+        deviceType: { value: 'stickup_cam_mini' },
+      })
+    platform.configureAccessory(createPlatformAccessory('Gone', 'removed'))
+
+    locations = [
+      {
+        ...fakeLocation([
+          contact(),
+          outlet(),
+          createRingDevice({
+            zid: 'odd',
+            name: 'Odd Device',
+            deviceType: 'made-up.type' as RingDeviceType,
+          }),
+        ]),
+        cameras: [camera],
+      } as any,
+    ]
+    await platform.connectToApi()
+    const lines = log.info.mock.calls.map((c) => String(c[0]))
+
+    expect(lines).toContain(
+      'Ring: 2 in HomeKit (1 cameras), 1 hidden by your settings, 1 not supported, 1 removed.',
+    )
+    expect(lines).toContainEqual(
+      expect.stringMatching(/^Configuring 1 cameras and 4 devices/),
     )
   })
 })

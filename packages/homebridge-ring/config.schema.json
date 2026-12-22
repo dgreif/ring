@@ -103,6 +103,11 @@
         "type": "boolean",
         "description": "Silences the messages written by the Ring library. The plugin's own startup and error messages in the Homebridge log are not affected. Off by default."
       },
+      "showOfflineCameraFault": {
+        "title": "Show Offline Cameras as Faulty",
+        "type": "boolean",
+        "description": "When a camera is offline in Ring, show it as faulty (Not Responding) in the Home app, on its motion sensor. Ring only reports an offline status for cameras and doorbells, so other devices are not affected. Off by default."
+      },
       "cameraStatusPollingSeconds": {
         "title": "Camera/Chime Status Polling",
         "type": "integer",
@@ -215,6 +220,7 @@
         "beamDurationSeconds",
         "debug",
         "disableLogs",
+        "showOfflineCameraFault",
         "cameraStatusPollingSeconds",
         "locationModePollingSeconds",
         {

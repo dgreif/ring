@@ -222,4 +222,98 @@ describe('Camera', () => {
       b.platformAccessory.getService(hap.Service.Lightbulb),
     ).toBeUndefined()
   })
+
+  it('shows an offline camera as faulty only when showOfflineCameraFault is on', () => {
+    const on = initAccessory(
+        Camera,
+        mockRingCamera({ alerts: { connection: 'offline' } }),
+        'Cam On',
+        'camera-fault-on',
+        { showOfflineCameraFault: true } as any,
+      ),
+      off = initAccessory(
+        Camera,
+        mockRingCamera({ alerts: { connection: 'offline' } }),
+        'Cam Off',
+        'camera-fault-off',
+      ),
+      fault = (a: typeof on) =>
+        a.platformAccessory
+          .getService(hap.Service.MotionSensor)!
+          .testCharacteristic(hap.Characteristic.StatusFault)
+
+    expect(
+      on.platformAccessory
+        .getService(hap.Service.MotionSensor)!
+        .getCharacteristic(hap.Characteristic.StatusFault).value,
+    ).toBe(hap.Characteristic.StatusFault.GENERAL_FAULT)
+    expect(fault(off)).toBe(false)
+  })
+
+  it('clears the fault when the camera comes back online', () => {
+    const device = mockRingCamera({ alerts: { connection: 'offline' } }),
+      { platformAccessory } = initAccessory(
+        Camera,
+        device,
+        'Cam',
+        'camera-fault-clear',
+        { showOfflineCameraFault: true } as any,
+      ),
+      statusFault = platformAccessory
+        .getService(hap.Service.MotionSensor)!
+        .getCharacteristic(hap.Characteristic.StatusFault)
+
+    device.updateData({ alerts: { connection: 'online' } })
+    expect(statusFault.value).toBe(hap.Characteristic.StatusFault.NO_FAULT)
+  })
+
+  it('holds a requested siren value for 5s so a poll cannot flip it back', async () => {
+    vi.useFakeTimers()
+    try {
+      const device = mockRingCamera(),
+        { platformAccessory } = initAccessory(
+          Camera,
+          device,
+          'Cam',
+          'camera-siren-hold',
+        ),
+        siren = getCharacteristic(
+          platformAccessory,
+          hap.Service.Switch,
+          hap.Characteristic.On,
+          'Siren',
+        )
+
+      await siren.setValue(true)
+      device.updateData({ siren_status: { seconds_remaining: 0 } })
+      expect(siren.value).toBe(true)
+
+      await vi.advanceTimersByTimeAsync(5000)
+      device.updateData({ siren_status: { seconds_remaining: 0 } })
+      expect(siren.value).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows the real siren state at once when the siren command fails', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const device = mockRingCamera(),
+      { platformAccessory } = initAccessory(
+        Camera,
+        device,
+        'Cam',
+        'camera-siren-fail',
+      ),
+      siren = getCharacteristic(
+        platformAccessory,
+        hap.Service.Switch,
+        hap.Characteristic.On,
+        'Siren',
+      )
+    device.setSiren.mockRejectedValueOnce(new Error('Ring said no'))
+
+    await siren.setValue(true)
+    await vi.waitFor(() => expect(siren.value).toBe(false))
+  })
 })

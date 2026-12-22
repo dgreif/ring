@@ -2,8 +2,9 @@ import { BaseDeviceAccessory } from './base-device-accessory.ts'
 import type { RingDevice } from 'ring-client-api'
 import { hap } from './hap.ts'
 import type { RingPlatformConfig } from './config.ts'
-import { distinctUntilChanged, map } from 'rxjs/operators'
+import { distinctUntilChanged, filter, map } from 'rxjs/operators'
 import type { PlatformAccessory } from 'homebridge'
+import { clampToProps } from './util.ts'
 
 export class TemperatureSensor extends BaseDeviceAccessory {
   public readonly device
@@ -30,9 +31,17 @@ export class TemperatureSensor extends BaseDeviceAccessory {
       characteristicType: CurrentTemperature,
       serviceType: TempSensorService,
       onValue: device.onData.pipe(
-        map((data) => {
-          return data.celsius!
-        }),
+        map((data) => data.celsius),
+        // no reading yet: keep showing the last one
+        filter((celsius): celsius is number => typeof celsius === 'number'),
+        map((celsius) =>
+          clampToProps(
+            this.getService(TempSensorService).getCharacteristic(
+              CurrentTemperature,
+            ).props,
+            celsius,
+          ),
+        ),
         distinctUntilChanged(),
       ),
     })

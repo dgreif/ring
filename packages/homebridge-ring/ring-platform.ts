@@ -207,8 +207,8 @@ export class RingPlatform implements DynamicPlatformPlugin {
 
     if (!config.disableLogs) {
       useLogger({
-        logInfo(message) {
-          log.info(message)
+        logInfo(...m) {
+          log.info(m.join(' '))
         },
         logError(message) {
           log.error(message)
@@ -532,6 +532,14 @@ export class RingPlatform implements DynamicPlatformPlugin {
       return
     }
 
+    const seenUuids = new Set<string>(),
+      locationSummaries: {
+        configured: number
+        cameras: number
+        hidden: number
+        unsupported: number
+      }[] = []
+
     discoveredLocations.forEach((discovered) => {
       if (!discovered) {
         return
@@ -595,12 +603,16 @@ export class RingPlatform implements DynamicPlatformPlugin {
       logInfo(
         `Configuring ${cameras.length} cameras and ${hapDevices.length} devices for location "${location.name}" - locationId: ${location.id}`,
       )
+      const summary = { configured: 0, cameras: 0, hidden: 0, unsupported: 0 }
+      locationSummaries.push(summary)
       hapDevices.forEach(
         ({ deviceType, device, isCamera, id, name, AccessoryClass }) => {
           const uuid = hap.uuid.generate(debugPrefix + id),
             displayName = debugPrefix + name
+          seenUuids.add(uuid)
 
           if (!AccessoryClass) {
+            summary.unsupported++
             if (!ignoreHiddenDeviceTypes.includes(deviceType)) {
               logInfo(
                 `Hidden accessory ${uuid} ${deviceType} ${displayName}: not supported by this plugin`,
@@ -615,6 +627,7 @@ export class RingPlatform implements DynamicPlatformPlugin {
             hideDeviceIds.includes(uuid) ||
             (onlyDeviceTypes && !onlyDeviceTypes.includes(deviceType))
           ) {
+            summary.hidden++
             if (!ignoreHiddenDeviceTypes.includes(deviceType)) {
               logInfo(
                 `Hidden accessory ${uuid} ${deviceType} ${displayName}: hidden by your settings (hideDeviceIds / onlyDeviceTypes / hideLightGroups)`,
@@ -632,15 +645,28 @@ export class RingPlatform implements DynamicPlatformPlugin {
             delete accessoryCache[uuid]
           }
 
-          const createHomebridgeAccessory = () => {
-              const accessory = new api.platformAccessory(
-                displayName,
-                uuid,
-                isCamera
-                  ? hap.Categories.CAMERA
-                  : hap.Categories.SECURITY_SYSTEM,
-              )
+          const cachedAccessory = accessoryCache[uuid]
 
+          try {
+            const homebridgeAccessory =
+                cachedAccessory ||
+                new api.platformAccessory(
+                  displayName,
+                  uuid,
+                  isCamera
+                    ? hap.Categories.CAMERA
+                    : hap.Categories.SECURITY_SYSTEM,
+                ),
+              accessory = new AccessoryClass(
+                device as any,
+                homebridgeAccessory,
+                config,
+              )
+            accessory.initBase()
+
+            // Only register a new accessory once its setup has worked, so a
+            // broken device never leaves an empty tile behind.
+            if (!cachedAccessory) {
               if (isCamera) {
                 logInfo(
                   `Configured camera ${uuid} ${deviceType} ${displayName}`,
@@ -648,27 +674,32 @@ export class RingPlatform implements DynamicPlatformPlugin {
                 logInfo(
                   `Camera ${displayName} is a separate accessory. In the Home app, add it with the Homebridge setup code (Add Accessory, then More options).`,
                 )
-                externalAccessories.push(accessory)
+                externalAccessories.push(homebridgeAccessory)
               } else {
                 logInfo(
                   `Adding new accessory ${uuid} ${deviceType} ${displayName}`,
                 )
-                platformAccessories.push(accessory)
+                platformAccessories.push(homebridgeAccessory)
               }
+            }
 
-              return accessory
-            },
-            homebridgeAccessory =
-              accessoryCache[uuid] || createHomebridgeAccessory(),
-            accessory = new AccessoryClass(
-              device as any,
-              homebridgeAccessory,
-              config,
+            accessoryCache[uuid] = homebridgeAccessory
+            activeAccessoryIds.push(uuid)
+            summary.configured++
+            if (isCamera) {
+              summary.cameras++
+            }
+          } catch (e: any) {
+            this.log.error(
+              `Could not set up ${displayName} (${deviceType}): ${
+                e?.message ?? e
+              }; skipping it`,
             )
-          accessory.initBase()
-
-          accessoryCache[uuid] = homebridgeAccessory
-          activeAccessoryIds.push(uuid)
+            // Keep its cached tile so a temporary fault does not remove it
+            if (cachedAccessory) {
+              activeAccessoryIds.push(uuid)
+            }
+          }
         },
       )
     })
@@ -676,6 +707,16 @@ export class RingPlatform implements DynamicPlatformPlugin {
     if (!this.isConnectionActive(ringApi)) {
       return
     }
+
+    // Log only: help someone whose hideDeviceIds entry never matches anything
+    // (a typo, a short Ring id instead of the long id, or a removed device).
+    ;(config.hideDeviceIds || [])
+      .filter((id) => !seenUuids.has(id))
+      .forEach((id) => {
+        this.log.warn(
+          `hideDeviceIds contains "${id}", which matches no device. Use the long id shown in the "Hidden accessory" or "Configured ..." log lines.`,
+        )
+      })
 
     if (previouslyBridgedCameras.length) {
       api.unregisterPlatformAccessories(
@@ -707,6 +748,16 @@ export class RingPlatform implements DynamicPlatformPlugin {
             !previouslyBridgedCameraIds.has(cachedId),
         )
         .map((id) => this.homebridgeAccessories[id])
+
+    // A cached tile does not record which location it came from, so the removed
+    // count is the overall one and is the same on every location's line.
+    locationSummaries.forEach(
+      ({ configured, cameras, hidden, unsupported }) => {
+        logInfo(
+          `Ring: ${configured} in HomeKit (${cameras} cameras), ${hidden} hidden by your settings, ${unsupported} not supported, ${staleAccessories.length} removed.`,
+        )
+      },
+    )
 
     staleAccessories.forEach((staleAccessory) => {
       logInfo(

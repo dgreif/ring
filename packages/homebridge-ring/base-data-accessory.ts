@@ -1,7 +1,7 @@
 import type { CharacteristicType, ServiceType } from './base-accessory.ts'
 import { BaseAccessory } from './base-accessory.ts'
 import type { Observable } from 'rxjs'
-import { merge, Subject } from 'rxjs'
+import { EMPTY, merge, of, Subject } from 'rxjs'
 import type {
   RingCamera,
   RingChime,
@@ -9,7 +9,7 @@ import type {
   RingIntercom,
 } from 'ring-client-api'
 import type { RingPlatformConfig } from './config.ts'
-import { debounceTime, distinctUntilChanged, map } from 'rxjs/operators'
+import { debounceTime, distinctUntilChanged, mergeMap } from 'rxjs/operators'
 import type {
   PlatformAccessory,
   CharacteristicValue,
@@ -98,6 +98,9 @@ export abstract class BaseDataAccessory<
           Promise.resolve()
             .then(() => setValue(value))
             .catch((e) => {
+              logError(
+                `Could not change ${device.name} ${characteristic.displayName}: ${e?.message ?? e}`,
+              )
               logError(e)
               restoreReportedValue(requestId)
             })
@@ -114,6 +117,9 @@ export abstract class BaseDataAccessory<
           Promise.resolve()
             .then(() => setValue(newValue))
             .catch((e) => {
+              logError(
+                `Could not change ${device.name} ${characteristic.displayName}: ${e?.message ?? e}`,
+              )
               logError(e)
               restoreReportedValue(requestId)
             })
@@ -123,11 +129,38 @@ export abstract class BaseDataAccessory<
     }
 
     merge(
-      (this.device.onData as Observable<T['data']>).pipe(map(getValue)),
+      (this.device.onData as Observable<T['data']>).pipe(
+        // A value that cannot be read is logged and skipped. Ending the
+        // subscription here would freeze this characteristic for good.
+        mergeMap((data) => {
+          try {
+            return of(getValue(data))
+          } catch (e: any) {
+            logError(
+              `Could not update ${device.name} ${characteristic.displayName}: ${e?.message ?? e}`,
+            )
+            return EMPTY
+          }
+        }),
+      ),
       onValue,
     )
       .pipe(distinctUntilChanged())
-      .subscribe((value) => characteristic.updateValue(value))
+      .subscribe({
+        next: (value) => {
+          // no value yet (e.g. a field Ring has not sent): keep the last one
+          if (value !== undefined) {
+            characteristic.updateValue(value)
+          }
+        },
+        error: (e) => {
+          // Without this, rxjs rethrows the error as an uncaught exception,
+          // which can crash Homebridge. Keep the last value shown instead.
+          logError(
+            `Could not update ${device.name} ${characteristic.displayName}: ${e?.message ?? e}`,
+          )
+        },
+      })
 
     return (value: CharacteristicValue) => onValue.next(value)
   }

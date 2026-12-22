@@ -22,6 +22,35 @@ and third party devices that connect to the Ring Alarm System.
 
 If you are having issues, please look for related articles in the [wiki](https://github.com/dgreif/ring/wiki) and search existing [Issues](https://github.com/dgreif/ring/issues) before opening a new Issue/Discussion
 
+## Quick start
+
+1. In the Homebridge UI, open **Plugins**, search for `homebridge-ring` and click **Install**.
+2. Open the plugin's **Settings**. On a new install the Ring sign-in form is already showing; if you have a token already, click **Generate New Refresh Token** first. Sign in to Ring and enter the 2-factor code when asked. Do not paste your Ring password anywhere else.
+3. Click **Save**, then restart Homebridge.
+4. Pair each camera and doorbell separately in the Home app. They are not part of the bridge: use **Add Accessory** and enter the setup code that Homebridge logs for that camera.
+
+## Troubleshooting by log message
+
+Find the line in your Homebridge log, then follow the action beside it. The first column is part of the exact text the plugin logs.
+
+| Log message contains                                                 | What it means                                                                                      | What to do                                                                                                    |
+| -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `Plugin is not configured`                                           | No `refreshToken` is set.                                                                          | Follow the Quick start above to generate one, save, and restart.                                              |
+| `You have requested too many 2fa codes`                              | Ring limits 2-factor codes to 10 in 10 minutes.                                                    | Wait 10 minutes, then try again.                                                                              |
+| `Failed to fetch oauth token from Ring`                              | Ring rejected the refresh token, or it has expired or been replaced.                               | Generate a new refresh token in the plugin settings, save, and restart.                                       |
+| `Ring rejected the saved refresh token`                              | The saved token has expired, been replaced or is damaged.                                          | Generate a new refresh token in the plugin settings, save, and restart.                                       |
+| `Error connecting to API`                                            | The plugin could not log in to Ring or load your locations. The next log line has the real reason. | Read the line after it. Ring server errors are retried automatically.                                         |
+| `failed to reach Ring server`                                        | The network or Ring's servers were unreachable. The plugin retries with a growing wait.            | Check that the Homebridge machine can reach the internet. No action if it recovers on its own.                |
+| `Hidden accessory`                                                   | A device was skipped because of a hide setting, `onlyDeviceTypes`, or because it is not supported. | Nothing is wrong. To show it, remove it from `hideDeviceIds` or adjust `onlyDeviceTypes`.                     |
+| `Configuring cached accessory`                                       | Homebridge is loading a device it remembered from last time.                                       | Normal at startup. No action.                                                                                 |
+| `Adding new accessory`                                               | A new device was found and added to the bridge.                                                    | Normal. It appears in the Home app shortly.                                                                   |
+| `Removing stale cached accessory`                                    | A device Ring no longer reports (or that you now hide) was removed.                                | Normal. If it was removed by mistake, check your hide settings and that the device is online in the Ring app. |
+| `was previously bridged`                                             | A camera used to be on the bridge and must now be paired on its own.                               | Remove the old camera in the Home app, then pair it as a new accessory.                                       |
+| `Configured camera`                                                  | A camera was set up as its own accessory.                                                          | Pair it in the Home app if you have not already.                                                              |
+| `Your Ring config has`                                               | `locationIds` is an empty list, so no devices are found.                                           | Remove `locationIds` or list the locations you want.                                                          |
+| `Failed to connect push notification receiver`                       | Motion and doorbell events cannot be received.                                                     | Check that your network allows TCP port 5228 and the host `mtalk.google.com`.                                 |
+| `Connection to the push notification server has failed unexpectedly` | The push connection dropped.                                                                       | Same as above. Event notifications may be delayed until it reconnects.                                        |
+
 ## Installation
 
 The easiest way is to search for `homebridge-ring` in the plugins tab of [homebridge-config-ui-x](https://www.npmjs.com/package/homebridge-config-ui-x) and click Install. From a terminal, with a global installation of `homebridge`:
@@ -109,10 +138,57 @@ Only include an optional parameter if you actually need it. Default behavior wit
 | `cameraStatusPollingSeconds` | `20`                                                                | How frequently to poll for updates to your cameras and chimes (in seconds). Information like light/siren/volume/snooze status do not update in real time and need to be requested periodically.                                                                                                                                                                                                                                                                                                                                                       |
 | `locationModePollingSeconds` | `20`                                                                | How frequently to poll for location mode updates (in seconds). This is only useful if you are using location modes to control camera settings and want to keep an up-to-date reference of the current mode for each location. Polling is automatically disabled for locations equipped with a Ring Alarm. Will hide Location Mode switch if set to `0`                                                                                                                                                                                                |
 | `locationIds`                | All Locations                                                       | Use this option if you only want a subset of your locations to appear in HomeKit. If this option is not included, all of your locations will be added to HomeKit (which is what most users will want to do).                                                                                                                                                                                                                                                                                                                                          |
-| `onlyDeviceTypes`            | All Device Types                                                    | A subset of device types to be shown. If set, all other device types will be hidden in HomeKit.                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `onlyDeviceTypes`            | All Device Types                                                    | A subset of device types to be shown. If set, all other device types will be hidden in HomeKit. See [Device types for `onlyDeviceTypes`](#device-types-for-onlydevicetypes) for the values to use.                                                                                                                                                                                                                                                                                                                                                    |
 | `ffmpegPath`                 | Uses `ffmpeg-for-homebridge`                                        | A custom path to the `ffmpeg` executable. By default, the static binaries built in [ffmpeg-for-homebridge](https://github.com/oznu/ffmpeg-for-homebridge) will be used. If you prefer to use your own version of ffmpeg, you can pass a complete path, or simply `"ffmpeg"` to use ffmpeg from your `PATH`.                                                                                                                                                                                                                                           |
 | `debug`                      | false                                                               | Turns on additional logging. In particular, ffmpeg logging.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `disableLogs`                | false                                                               | Silences the messages written by the Ring library. The plugin's own startup and error messages in the Homebridge log are not affected.                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `showOfflineCameraFault`     | false                                                               | When a camera is offline in Ring, show it as faulty (Not Responding) in the Home app, on its motion sensor. Ring only reports an offline status for cameras and doorbells, so other devices are not affected.                                                                                                                                                                                                                                                                                                                                         |
+
+### Device types for `onlyDeviceTypes`
+
+`onlyDeviceTypes` is a free-text list. Type each value exactly as shown below (lowercase, with the dots and dashes). Anything not in the list is hidden in HomeKit. Homebridge logs the device type when a device is first added, when it is hidden, and for cameras at every start.
+
+<!-- device-types-table:start -->
+
+| Device                                          | Value to use                      |
+| ----------------------------------------------- | --------------------------------- |
+| Alarm base station                              | `hub.redsky`                      |
+| Alarm base station Pro                          | `hub.kili`                        |
+| Alarm keypad                                    | `security-keypad`                 |
+| Alarm (security panel, siren and panic buttons) | `security-panel`                  |
+| Contact sensor (door/window)                    | `sensor.contact`                  |
+| Motion sensor                                   | `sensor.motion`                   |
+| Flood and freeze sensor                         | `sensor.flood-freeze`             |
+| Freeze sensor                                   | `sensor.freeze`                   |
+| Temperature sensor                              | `sensor.temperature`              |
+| Water (leak) sensor                             | `sensor.water`                    |
+| Tilt sensor                                     | `sensor.tilt`                     |
+| Glass break sensor                              | `sensor.glassbreak`               |
+| Retrofit zone (wired sensor)                    | `sensor.zone`                     |
+| Generic sensor                                  | `sensor`                          |
+| Smoke alarm                                     | `alarm.smoke`                     |
+| CO alarm                                        | `alarm.co`                        |
+| Smoke and CO listener                           | `listener.smoke-co`               |
+| Kidde smoke and CO alarm                        | `comp.bluejay.sensor_bluejay_wsc` |
+| Dimmer, fan or other multi-level switch         | `switch.multilevel`               |
+| Dimmable smart bulb                             | `switch.multilevel.bulb`          |
+| Switch or outlet                                | `switch`                          |
+| Smart Lighting motion sensor                    | `motion-sensor.beams`             |
+| Smart Lighting light                            | `switch.beams`                    |
+| Smart Lighting dimmable light                   | `switch.multilevel.beams`         |
+| Smart Lighting light group                      | `group.light-group.beams`         |
+| Smart Lighting transformer                      | `switch.transformer.beams`        |
+| Thermostat                                      | `temperature-control.thermostat`  |
+| Water valve                                     | `valve.water`                     |
+| Unknown Z-Wave switch                           | `unknown.zwave`                   |
+
+<!-- device-types-table:end -->
+
+Notes:
+
+- Camera, doorbell, chime and intercom values vary by model (for example `hp_cam_v1` for a floodlight cam). Read the device type from the `Configured camera` or `Adding new accessory` log line.
+- Locks use values that start with `lock` (for example `lock.kwikset`), and the Location Mode switch uses `location.mode`.
+- Devices that are not in the table (such as range extenders and adapters) are never shown in HomeKit, so they do not need to be listed.
 
 ### Cameras
 

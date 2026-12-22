@@ -158,7 +158,13 @@ class StreamingSessionWrapper {
     let runningTimestamp: number
 
     this.transcodedAudioSplitter.addMessageHandler(({ message }) => {
-      const rtp: RtpPacket | undefined = RtpPacket.deSerialize(message)
+      let rtp: RtpPacket
+      try {
+        rtp = RtpPacket.deSerialize(message)
+      } catch {
+        // deSerialize will sometimes fail, but the errors can be ignored
+        return null
+      }
 
       // For some reason HAP uses RFC 3550 timestamps instead of following RTP Paylod
       // Format for Opus Speech and Audio Codec from RFC 7587 like everyone else.
@@ -328,6 +334,7 @@ export class CameraSource implements CameraStreamingDelegate {
   public controller
   private sessions: { [sessionKey: string]: StreamingSessionWrapper } = {}
   private cachedSnapshot?: Buffer
+  private snapshotsFailing = false
   private ringCamera
 
   constructor(ringCamera: RingCamera) {
@@ -423,6 +430,11 @@ export class CameraSource implements CameraStreamingDelegate {
         )
       }
 
+      if (this.snapshotsFailing) {
+        this.snapshotsFailing = false
+        logInfo(`Snapshots for ${this.ringCamera.name} are working again`)
+      }
+
       logDebug(
         `Snapshot cached for ${this.ringCamera.name}${
           imageUuid ? ' by uuid' : ''
@@ -430,6 +442,17 @@ export class CameraSource implements CameraStreamingDelegate {
       )
     } catch (e: any) {
       this.cachedSnapshot = undefined
+
+      // One info line when snapshots change between working and failing
+      if (!this.snapshotsFailing) {
+        this.snapshotsFailing = true
+        logInfo(
+          `Snapshots for ${this.ringCamera.name} are failing: ${
+            typeof e?.message === 'string' ? e.message : String(e)
+          }`,
+        )
+      }
+
       logDebug(
         `Failed to cache snapshot for ${
           this.ringCamera.name
@@ -441,7 +464,7 @@ export class CameraSource implements CameraStreamingDelegate {
       )
 
       // log additioanl snapshot error message if one is present
-      if (e.message.includes('Snapshot')) {
+      if (typeof e?.message === 'string' && e.message.includes('Snapshot')) {
         logDebug(e.message)
       }
     }

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Thermostat } from '../thermostat.ts'
 import {
   createRingDevice,
@@ -109,5 +109,62 @@ describe('Thermostat', () => {
       dst: 'asset-1',
       body: [{ zid: 'zid-thermo', device: { v1: { mode: 'cool' } } }],
     })
+  })
+})
+
+describe('Thermostat value limits', () => {
+  it('shows a set point below the allowed range as the minimum, with no HAP warning', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {}),
+      { device } = setup('heat', 21, 18),
+      target = getCharacteristic(
+        initAccessory(
+          Thermostat,
+          createRingDevice({
+            name: 'Cold Thermostat',
+            zid: 'cold',
+            deviceType: RingDeviceType.Thermostat,
+            categoryId: RingDeviceCategory.Thermostats,
+            mode: 'heat',
+            setPoint: 5,
+          }),
+          'Cold Thermostat',
+          'thermo-cold',
+        ).platformAccessory,
+        hap.Service.Thermostat,
+        hap.Characteristic.TargetTemperature,
+      )
+
+    expect(device).toBeDefined()
+    expect(target.value).toBe(10)
+    expect(warn).not.toHaveBeenCalled()
+    warn.mockRestore()
+  })
+
+  it('does not update the target temperature when Ring sends no set point', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {}),
+      device = createRingDevice({
+        name: 'New Thermostat',
+        zid: 'new',
+        deviceType: RingDeviceType.Thermostat,
+        categoryId: RingDeviceCategory.Thermostats,
+        mode: 'heat',
+      }),
+      { platformAccessory } = initAccessory(
+        Thermostat,
+        device,
+        'New Thermostat',
+        'thermo-new',
+      ),
+      target = getCharacteristic(
+        platformAccessory,
+        hap.Service.Thermostat,
+        hap.Characteristic.TargetTemperature,
+      ),
+      before = target.value
+
+    pushUpdate(device, { mode: 'cool' })
+    expect(target.value).toBe(before)
+    expect(warn).not.toHaveBeenCalled()
+    warn.mockRestore()
   })
 })

@@ -82,6 +82,20 @@ export class Camera extends BaseDataAccessory<RingCamera> {
       })
     }
 
+    if (!hideMotionSensor && config.showOfflineCameraFault) {
+      this.registerObservableCharacteristic({
+        characteristicType: Characteristic.StatusFault,
+        serviceType: Service.MotionSensor,
+        onValue: device.onData.pipe(
+          map(() =>
+            device.isOffline
+              ? Characteristic.StatusFault.GENERAL_FAULT
+              : Characteristic.StatusFault.NO_FAULT,
+          ),
+        ),
+      })
+    }
+
     if (device.isDoorbot) {
       this.registerObservableCharacteristic({
         characteristicType: Characteristic.ProgrammableSwitchEvent,
@@ -144,17 +158,29 @@ export class Camera extends BaseDataAccessory<RingCamera> {
     }
 
     if (device.hasSiren && !hideSirenSwitch) {
+      // Hold the requested value for a few seconds so a status poll that lands
+      // while the command is still in flight cannot flip the switch back.
+      const sirenTargetTimer = new TargetValueTimer<boolean>()
       this.registerCharacteristic({
         characteristicType: Characteristic.On,
         serviceType: Service.Switch,
         serviceSubType: 'Siren',
         name: device.name + ' Siren',
         getValue: (data) => {
-          return Boolean(
-            data.siren_status && data.siren_status.seconds_remaining,
-          )
+          return sirenTargetTimer.hasTarget()
+            ? sirenTargetTimer.getTarget()
+            : Boolean(data.siren_status && data.siren_status.seconds_remaining)
         },
-        setValue: (value) => device.setSiren(value),
+        setValue: async (value: boolean) => {
+          sirenTargetTimer.setTarget(value, 5000)
+          try {
+            await device.setSiren(value)
+          } catch (e) {
+            // a rejected command must show Ring's real state straight away
+            sirenTargetTimer.reset()
+            throw e
+          }
+        },
         requestUpdate: () => device.requestUpdate(),
       })
     }

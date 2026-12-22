@@ -5,6 +5,7 @@ import {
   rmSync,
   writeFileSync,
   mkdirSync,
+  statSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -28,6 +29,12 @@ import {
 import { RingRestClient } from 'ring-client-api/rest-client'
 import type { API, Logging, PlatformAccessory as HBAccessory } from 'homebridge'
 import { RingPlatform } from '../ring-platform.ts'
+import type * as ConfigModule from '../config.ts'
+import {
+  configContainsToken,
+  isConfigWritable,
+  tokenFingerprint,
+} from '../config.ts'
 import {
   createPlatformAccessory,
   createRingDevice,
@@ -83,6 +90,34 @@ vi.mock('../camera.ts', () => ({
   },
 }))
 
+const outletState = vi.hoisted(() => ({ broken: false }))
+
+vi.mock('../outlet.ts', async (importOriginal) => {
+  const original = await importOriginal<{
+    Outlet: new (...args: any[]) => any
+  }>()
+  return {
+    ...original,
+    Outlet: class extends original.Outlet {
+      constructor(...args: any[]) {
+        if (outletState.broken) {
+          throw new Error('boom')
+        }
+        super(...args)
+      }
+    },
+  }
+})
+
+vi.mock('../config.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof ConfigModule>()
+  return {
+    ...actual,
+    configContainsToken: vi.fn(actual.configContainsToken),
+    isConfigWritable: vi.fn(actual.isConfigWritable),
+  }
+})
+
 describe('RingPlatform', () => {
   let storagePath: string,
     configPath: string,
@@ -137,6 +172,15 @@ describe('RingPlatform', () => {
       (call[2] as HBAccessory[]).map((a) => a.displayName),
     )
   }
+
+  it('logs a warning for a setting that is not in the schema', () => {
+    createPlatform({ hideDeviceId: ['1'], showPanicButtons: true })
+
+    expect(log.warn).toHaveBeenCalledWith(
+      'Not a Ring setting, ignored: hideDeviceId (did you mean hideDeviceIds?)',
+    )
+    expect(log.warn).toHaveBeenCalledTimes(1)
+  })
 
   it('warns instead of connecting when no refreshToken is configured', () => {
     createPlatform({ refreshToken: undefined })
@@ -784,5 +828,371 @@ describe('RingPlatform', () => {
     expect(log.error).toHaveBeenCalledWith(
       expect.stringContaining('Generate New Refresh Token'),
     )
+  })
+
+  it('logs one plain error at startup when config.json is not writable, and carries on', async () => {
+    vi.mocked(isConfigWritable).mockReturnValueOnce(false) // root can write anything
+    createPlatform()
+    homebridge.emit('didFinishLaunching')
+    await vi.waitFor(() => expect(getLocations).toHaveBeenCalled())
+
+    expect(log.error).toHaveBeenCalledTimes(1)
+    const message = String(log.error.mock.calls[0][0])
+    expect(message).toContain(configPath)
+    expect(message).toContain('not writable')
+    expect(message).toContain('Docker')
+  })
+
+  it('does not warn at startup when config.json is writable, and logs the token fingerprint', async () => {
+    createPlatform({ disableLogs: false })
+    homebridge.emit('didFinishLaunching')
+    await vi.waitFor(() => expect(getLocations).toHaveBeenCalled())
+
+    expect(log.error).not.toHaveBeenCalled()
+    const lines = log.info.mock.calls.map((c) => String(c[0]))
+    expect(lines).toContain(
+      `Using the Ring login token saved in config.json (fingerprint ${tokenFingerprint('old-token')})`,
+    )
+    expect(lines.join('\n')).not.toContain('old-token')
+  })
+
+  it('logs the fingerprint when a rotated token is saved, never the token', async () => {
+    await createPlatform().connectToApi()
+    ;(
+      getLocations.mock.contexts[0] as any
+    ).restClient.onRefreshTokenUpdated.next({
+      oldRefreshToken: 'old-token',
+      newRefreshToken: 'secret-new-token',
+    })
+
+    expect(log.info).toHaveBeenCalledWith(
+      `Ring login token saved to config.json (fingerprint ${tokenFingerprint('secret-new-token')})`,
+    )
+    expect(JSON.stringify(log.info.mock.calls)).not.toContain(
+      'secret-new-token',
+    )
+    expect(log.warn).not.toHaveBeenCalled()
+  })
+
+  it('warns when the new token is not in config.json after saving', async () => {
+    await createPlatform().connectToApi()
+    // As if something outside the plugin put the old file back
+    vi.mocked(configContainsToken).mockReturnValueOnce(false)
+    ;(
+      getLocations.mock.contexts[0] as any
+    ).restClient.onRefreshTokenUpdated.next({
+      oldRefreshToken: 'old-token',
+      newRefreshToken: 'new-token',
+    })
+
+    expect(log.warn).toHaveBeenCalledWith(
+      expect.stringContaining('is not in config.json when read back'),
+    )
+  })
+
+  describe('token backup in .ring.json', () => {
+    const backupPath = () => join(storagePath, '.ring.json'),
+      rotate = (newRefreshToken: string) =>
+        (
+          getLocations.mock.contexts[0] as any
+        ).restClient.onRefreshTokenUpdated.next({
+          oldRefreshToken: 'old-token',
+          newRefreshToken,
+        }),
+      startToken = () =>
+        (getLocations.mock.contexts[0] as any).restClient.refreshToken
+
+    function writeBackup(backup: Record<string, unknown>) {
+      writeFileSync(
+        backupPath(),
+        JSON.stringify({ systemId: 'sys', ...backup }),
+      )
+    }
+
+    async function start() {
+      createPlatform()
+      homebridge.emit('didFinishLaunching')
+      await vi.waitFor(() => expect(getLocations).toHaveBeenCalled())
+    }
+
+    it('starts with the newer backup token when config.json still has the replaced one', async () => {
+      writeBackup({
+        refreshToken: 'token-c',
+        replacedRefreshToken: 'old-token',
+      })
+      await start()
+
+      expect(startToken()).toBe('token-c')
+      expect(readFileSync(configPath, 'utf8')).toBe(
+        '{"refreshToken":"token-c"}',
+      )
+      const lines = log.info.mock.calls.map((c) => String(c[0])).join('\n')
+      expect(lines).toContain('using the newer backup')
+      expect(lines).toContain(tokenFingerprint('token-c'))
+      expect(lines).not.toContain('token-c')
+      expect(lines).not.toContain('old-token')
+    })
+
+    it('still starts with the newer token when config.json cannot be updated', async () => {
+      writeBackup({
+        refreshToken: 'token-c',
+        replacedRefreshToken: 'old-token',
+      })
+      rmSync(configPath)
+      mkdirSync(configPath) // reading it as a file now fails
+      await start()
+
+      expect(startToken()).toBe('token-c')
+      expect(log.warn).toHaveBeenCalledWith(
+        expect.stringContaining('config.json could not be updated'),
+      )
+    })
+
+    it('does nothing when the backup does not replace the configured token', async () => {
+      writeBackup({
+        refreshToken: 'token-c',
+        replacedRefreshToken: 'some-other-token',
+      })
+      await start()
+
+      expect(startToken()).toBe('old-token')
+      expect(readFileSync(configPath, 'utf8')).toBe(
+        '{"refreshToken":"old-token"}',
+      )
+    })
+
+    it('ignores a corrupt backup, logs it once and carries on', async () => {
+      writeFileSync(backupPath(), '{not json')
+      await start()
+
+      expect(startToken()).toBe('old-token')
+      expect(
+        log.warn.mock.calls.filter((c) => String(c[0]).includes('.ring.json')),
+      ).toHaveLength(1)
+    })
+
+    it('ignores a backup with the wrong kind of values', async () => {
+      writeBackup({ refreshToken: 5, replacedRefreshToken: 'old-token' })
+      await start()
+
+      expect(startToken()).toBe('old-token')
+      expect(log.warn).toHaveBeenCalledTimes(1)
+    })
+
+    it('saves the newest token and the one it replaced, readable only by the owner, keeping the system id', async () => {
+      await createPlatform().connectToApi()
+      const systemId = JSON.parse(readFileSync(backupPath(), 'utf8')).systemId
+      rotate('token-b')
+
+      expect(JSON.parse(readFileSync(backupPath(), 'utf8'))).toEqual({
+        systemId,
+        refreshToken: 'token-b',
+        replacedRefreshToken: 'old-token',
+      })
+      expect(statSync(backupPath()).mode & 0o777).toBe(0o600)
+    })
+
+    it('keeps the backup even when config.json cannot be written', async () => {
+      await createPlatform().connectToApi()
+      rmSync(configPath)
+      mkdirSync(configPath)
+      rotate('token-b')
+
+      expect(JSON.parse(readFileSync(backupPath(), 'utf8'))).toMatchObject({
+        refreshToken: 'token-b',
+        replacedRefreshToken: 'old-token',
+      })
+    })
+  })
+
+  it('replaces every copy of the old token in config.json', async () => {
+    writeFileSync(
+      configPath,
+      '{"platforms":[{"refreshToken":"old-token"},{"refreshToken":"old-token","x":"old-token"}]}',
+    )
+    await createPlatform().connectToApi()
+    ;(
+      getLocations.mock.contexts[0] as any
+    ).restClient.onRefreshTokenUpdated.next({
+      oldRefreshToken: 'old-token',
+      newRefreshToken: 'new-token',
+    })
+
+    const saved = readFileSync(configPath, 'utf8')
+    expect(saved).not.toContain('old-token')
+    expect(saved.split('new-token')).toHaveLength(4)
+  })
+
+  it('still warns when the old token is not in config.json at all', async () => {
+    writeFileSync(configPath, '{"refreshToken":"something-else"}')
+    await createPlatform().connectToApi()
+    ;(
+      getLocations.mock.contexts[0] as any
+    ).restClient.onRefreshTokenUpdated.next({
+      oldRefreshToken: 'old-token',
+      newRefreshToken: 'new-token',
+    })
+
+    expect(log.warn).toHaveBeenCalledWith(
+      expect.stringContaining('Could not find the previous Ring refresh token'),
+    )
+    expect(readFileSync(configPath, 'utf8')).toBe(
+      '{"refreshToken":"something-else"}',
+    )
+  })
+
+  it('warns about hideDeviceIds entries that match no device, and only those', async () => {
+    const platform = createPlatform({
+      hideDeviceIds: [hap.uuid.generate('contact'), 'not-a-real-id'],
+    })
+    locations = [fakeLocation([contact()])]
+    await platform.connectToApi()
+
+    const warnings = log.warn.mock.calls.map((c) => String(c[0]))
+    expect(warnings.some((w) => w.includes('"not-a-real-id"'))).toBe(true)
+    expect(
+      warnings.filter((w) => w.includes('matches no device')),
+    ).toHaveLength(1)
+  })
+
+  it('skips a device that cannot be set up and keeps its cached tile', async () => {
+    outletState.broken = true
+    try {
+      const platform = createPlatform(),
+        cachedOutlet = createPlatformAccessory('Lamp', 'outlet')
+      platform.configureAccessory(cachedOutlet)
+
+      locations = [fakeLocation([contact(), outlet()])]
+      await platform.connectToApi()
+
+      expect(registeredNames()).toEqual(['Front Door'])
+      expect(log.error).toHaveBeenCalledWith(
+        'Could not set up Lamp (switch): boom; skipping it',
+      )
+      expect(homebridge.unregisterPlatformAccessories).not.toHaveBeenCalled()
+    } finally {
+      outletState.broken = false
+    }
+  })
+
+  it('does not register a new device whose setup failed', async () => {
+    outletState.broken = true
+    try {
+      locations = [fakeLocation([contact(), outlet()])]
+      await createPlatform().connectToApi()
+
+      expect(registeredNames()).toEqual(['Front Door'])
+    } finally {
+      outletState.broken = false
+    }
+  })
+
+  it('keeps the device name when pruning an unused service', async () => {
+    const platform = createPlatform({ disableLogs: false }),
+      cachedContact = createPlatformAccessory('Front Door', 'contact')
+    cachedContact.addService(hap.Service.Lightbulb, 'Leftover')
+    platform.configureAccessory(cachedContact)
+
+    locations = [fakeLocation([contact()])]
+    await platform.connectToApi()
+
+    expect(log.info).toHaveBeenCalledWith(
+      expect.stringMatching(/Pruning unused service .* from Front Door/),
+    )
+  })
+
+  it('logs one summary line per location', async () => {
+    const platform = createPlatform({
+        disableLogs: false,
+        hideDeviceIds: [hap.uuid.generate('outlet')],
+      }),
+      camera = Object.create(RingCamera.prototype, {
+        id: { value: 1002 },
+        name: { value: 'Garage Cam' },
+        deviceType: { value: 'stickup_cam_mini' },
+      })
+    platform.configureAccessory(createPlatformAccessory('Gone', 'removed'))
+
+    locations = [
+      {
+        ...fakeLocation([
+          contact(),
+          outlet(),
+          createRingDevice({
+            zid: 'odd',
+            name: 'Odd Device',
+            deviceType: 'made-up.type' as RingDeviceType,
+          }),
+        ]),
+        cameras: [camera],
+      } as any,
+    ]
+    await platform.connectToApi()
+    const lines = log.info.mock.calls.map((c) => String(c[0]))
+
+    expect(lines).toContain(
+      'Ring: 2 in HomeKit (1 cameras), 1 hidden by your settings, 1 not supported, 1 removed.',
+    )
+    expect(lines).toContainEqual(
+      expect.stringMatching(/^Configuring 1 cameras and 4 devices/),
+    )
+  })
+
+  describe('status file', () => {
+    const statusPath = () => join(storagePath, 'homebridge-ring-devices.json'),
+      readStatus = () => JSON.parse(readFileSync(statusPath(), 'utf8'))
+
+    it('is written after a successful connection', async () => {
+      locations = [fakeLocation([contact(), outlet()])]
+      await createPlatform({
+        hideDeviceIds: [hap.uuid.generate('outlet')],
+      }).connectToApi()
+
+      const status = readStatus()
+      expect(status.lastConnect.result).toBe('ok')
+      expect(status.devices.map((d: any) => [d.name, d.status])).toEqual([
+        ['Front Door', 'in-homekit'],
+        ['Lamp', 'hidden-by-settings'],
+      ])
+      expect(status.devices[1].id).toBe(hap.uuid.generate('outlet'))
+      expect(JSON.stringify(status)).not.toContain('old-token')
+    })
+
+    it('is written after a token-rejected connection and keeps old devices', async () => {
+      locations = [fakeLocation([contact()])]
+      await createPlatform().connectToApi()
+
+      getLocations.mockRejectedValue(
+        new Error('Refresh token is not valid.  Unable to authenticate'),
+      )
+      await expect(createPlatform().connectToApi()).rejects.toThrow()
+
+      const status = readStatus()
+      expect(status.lastConnect.result).toBe('token-rejected')
+      expect(status.devices.map((d: any) => d.name)).toEqual(['Front Door'])
+    })
+
+    it('does not crash the plugin when the file cannot be written', async () => {
+      locations = [fakeLocation([contact()])]
+      mkdirSync(statusPath())
+      await createPlatform().connectToApi()
+      expect(log.warn).toHaveBeenCalledWith(
+        expect.stringContaining('Could not write'),
+      )
+    })
+
+    it('replaces an old token-rejected record when a later setup step fails', async () => {
+      getLocations.mockRejectedValueOnce(
+        new Error('Refresh token is not valid.'),
+      )
+      await expect(createPlatform().connectToApi()).rejects.toThrow()
+
+      const location = fakeLocation([])
+      location.getDevices.mockRejectedValue(new Error('device list failed'))
+      locations = [location]
+      await expect(createPlatform().connectToApi()).rejects.toThrow()
+
+      expect(readStatus().lastConnect.result).toBe('error')
+    })
   })
 })

@@ -37,4 +37,32 @@ describe('TemperatureSensor', () => {
     pushUpdate(tempDevice, { celsius: 22.5 })
     expect(temp.value).toBe(22.5)
   })
+
+  it('clamps readings to the HomeKit range and ignores a missing reading', () => {
+    const device = createRingDevice({
+        name: 'Temp',
+        zid: 'zid-temp-2',
+        deviceType: RingDeviceType.TemperatureSensor,
+        celsius: 20,
+      }),
+      { platformAccessory } = initAccessory(
+        TemperatureSensor,
+        device,
+        'Temp',
+        'temp-2',
+        emptyConfig,
+      ),
+      temp = getCharacteristic(
+        platformAccessory,
+        hap.Service.TemperatureSensor,
+        hap.Characteristic.CurrentTemperature,
+      )
+
+    pushUpdate(device, { celsius: -300 })
+    expect(temp.value).toBe(-270)
+    pushUpdate(device, { celsius: 150 })
+    expect(temp.value).toBe(100)
+    pushUpdate(device, { celsius: undefined })
+    expect(temp.value).toBe(100)
+  })
 })

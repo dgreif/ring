@@ -194,6 +194,9 @@ export function mockRingCamera(initial: Record<string, unknown> = {}) {
     get data() {
       return onData.getValue()
     },
+    get isOffline() {
+      return (onData.getValue() as any).alerts?.connection === 'offline'
+    },
     model: 'Indoor Cam',
     isDoorbot: false,
     hasLight: true,

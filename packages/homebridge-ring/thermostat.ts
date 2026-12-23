@@ -9,6 +9,7 @@ import { logDebug, logError, logInfo } from 'ring-client-api/util'
 import { BaseDeviceAccessory } from './base-device-accessory.ts'
 import type { RingPlatformConfig } from './config.ts'
 import { hap } from './hap.ts'
+import { clampToProps } from './util.ts'
 
 export class Thermostat extends BaseDeviceAccessory {
   private onTemperature: Observable<number | undefined>
@@ -169,7 +170,12 @@ export class Thermostat extends BaseDeviceAccessory {
           }
           // Documentation: https://developers.homebridge.io/#/characteristic/CurrentTemperature
           // 'Characteristic.CurrentTemperature' supports 0.1 increments
-          return Number(Number(temperature).toFixed(1))
+          return clampToProps(
+            this.getService(Service.Thermostat).getCharacteristic(
+              Characteristic.CurrentTemperature,
+            ).props,
+            Number(Number(temperature).toFixed(1)),
+          )
         }),
       ),
     })
@@ -178,7 +184,15 @@ export class Thermostat extends BaseDeviceAccessory {
       characteristicType: Characteristic.TargetTemperature,
       serviceType: Service.Thermostat,
       getValue: ({ setPoint }) => {
-        return setPoint
+        if (typeof setPoint !== 'number') {
+          return undefined // no value yet: keep showing the last one
+        }
+        return clampToProps(
+          this.getService(Service.Thermostat).getCharacteristic(
+            Characteristic.TargetTemperature,
+          ).props,
+          setPoint,
+        )
       },
       setValue: (setPoint: number) => {
         logInfo(`Setting ${this.device.name} target temperature to ${setPoint}`)

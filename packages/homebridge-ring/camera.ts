@@ -37,7 +37,20 @@ export class Camera extends BaseDataAccessory<RingCamera> {
     }
 
     const { Characteristic, Service } = hap,
-      { ChargingState, StatusLowBattery } = Characteristic
+      { ChargingState, StatusLowBattery } = Characteristic,
+      override = config.cameraOverrides?.find(
+        (o) =>
+          o.deviceId === accessory.UUID || o.deviceId === String(device.id),
+      ),
+      hideMotionSensor =
+        override?.hideMotionSensor ?? config.hideCameraMotionSensor,
+      hideDoorbellSwitch =
+        override?.hideDoorbellSwitch ?? config.hideDoorbellSwitch,
+      hideLight = override?.hideLight ?? config.hideCameraLight,
+      hideSirenSwitch =
+        override?.hideSirenSwitch ?? config.hideCameraSirenSwitch,
+      hideInHomeDoorbellSwitch =
+        override?.hideInHomeDoorbellSwitch ?? config.hideInHomeDoorbellSwitch
 
     accessory.configureController(this.cameraSource.controller)
 
@@ -53,7 +66,7 @@ export class Camera extends BaseDataAccessory<RingCamera> {
       getValue: () => false,
     })
 
-    if (!config.hideCameraMotionSensor) {
+    if (!hideMotionSensor) {
       this.registerObservableCharacteristic({
         characteristicType: Characteristic.MotionDetected,
         serviceType: Service.MotionSensor,
@@ -65,6 +78,20 @@ export class Camera extends BaseDataAccessory<RingCamera> {
 
             return this.loadSnapshotForEvent('Detected Motion', true)
           }),
+        ),
+      })
+    }
+
+    if (!hideMotionSensor && config.showOfflineCameraFault) {
+      this.registerObservableCharacteristic({
+        characteristicType: Characteristic.StatusFault,
+        serviceType: Service.MotionSensor,
+        onValue: device.onData.pipe(
+          map(() =>
+            device.isOffline
+              ? Characteristic.StatusFault.GENERAL_FAULT
+              : Characteristic.StatusFault.NO_FAULT,
+          ),
         ),
       })
     }
@@ -84,7 +111,7 @@ export class Camera extends BaseDataAccessory<RingCamera> {
         ),
       })
 
-      if (!config.hideDoorbellSwitch) {
+      if (!hideDoorbellSwitch) {
         this.registerObservableCharacteristic({
           characteristicType: Characteristic.ProgrammableSwitchEvent,
           serviceType: Service.StatelessProgrammableSwitch,
@@ -102,7 +129,7 @@ export class Camera extends BaseDataAccessory<RingCamera> {
       }
     }
 
-    if (device.hasLight && !config.hideCameraLight) {
+    if (device.hasLight && !hideLight) {
       const lightTargetTimer = new TargetValueTimer<boolean>()
       let lightTargetRequestId = 0
       this.registerCharacteristic({
@@ -130,23 +157,35 @@ export class Camera extends BaseDataAccessory<RingCamera> {
       })
     }
 
-    if (device.hasSiren && !config.hideCameraSirenSwitch) {
+    if (device.hasSiren && !hideSirenSwitch) {
+      // Hold the requested value for a few seconds so a status poll that lands
+      // while the command is still in flight cannot flip the switch back.
+      const sirenTargetTimer = new TargetValueTimer<boolean>()
       this.registerCharacteristic({
         characteristicType: Characteristic.On,
         serviceType: Service.Switch,
         serviceSubType: 'Siren',
         name: device.name + ' Siren',
         getValue: (data) => {
-          return Boolean(
-            data.siren_status && data.siren_status.seconds_remaining,
-          )
+          return sirenTargetTimer.hasTarget()
+            ? sirenTargetTimer.getTarget()
+            : Boolean(data.siren_status && data.siren_status.seconds_remaining)
         },
-        setValue: (value) => device.setSiren(value),
+        setValue: async (value: boolean) => {
+          sirenTargetTimer.setTarget(value, 5000)
+          try {
+            await device.setSiren(value)
+          } catch (e) {
+            // a rejected command must show Ring's real state straight away
+            sirenTargetTimer.reset()
+            throw e
+          }
+        },
         requestUpdate: () => device.requestUpdate(),
       })
     }
 
-    if (device.hasInHomeDoorbell && !config.hideInHomeDoorbellSwitch) {
+    if (device.hasInHomeDoorbell && !hideInHomeDoorbellSwitch) {
       this.device.onInHomeDoorbellStatus.subscribe(
         (data: boolean | undefined) => {
           this.inHomeDoorbellStatus = data
@@ -260,7 +299,12 @@ export class Camera extends BaseDataAccessory<RingCamera> {
     )
 
     try {
-      await this.cameraSource.loadSnapshot(imageUuid)
+      if (!(await this.cameraSource.loadSnapshotForEvent(imageUuid))) {
+        logInfo(
+          this.device.name +
+            ' Snapshot is still loading.  Sending event to HomeKit now',
+        )
+      }
     } catch {
       logInfo(
         this.device.name +

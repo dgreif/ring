@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { Subject } from 'rxjs'
 import { CharacteristicEventTypes } from 'homebridge'
 import { LocationModeSwitch } from '../location-mode-switch.ts'
 import {
@@ -200,6 +201,35 @@ describe('LocationModeSwitch', () => {
       expect(target.value).toBe(Target.DISARM)
     } finally {
       vi.useRealTimers()
+    }
+  })
+})
+
+describe('LocationModeSwitch before any mode is known', () => {
+  it('answers GET at once with a communication failure instead of waiting', async () => {
+    const location = {
+        ...mockLocationMode('disarmed'),
+        onLocationMode: new Subject<string>(),
+        getLocationMode: vi.fn(() => new Promise(() => {})),
+      },
+      { platformAccessory } = initAccessory(
+        LocationModeSwitch as any,
+        location,
+        'Home Mode',
+        'mode-unknown',
+      ),
+      service = platformAccessory.getService(hap.Service.SecuritySystem)!
+
+    for (const type of [
+      hap.Characteristic.SecuritySystemCurrentState,
+      hap.Characteristic.SecuritySystemTargetState,
+    ]) {
+      const error = await new Promise<any>((resolve) => {
+        service
+          .getCharacteristic(type)
+          .emit(CharacteristicEventTypes.GET, (e: any) => resolve(e))
+      })
+      expect(error.hapStatus).toBe(hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE)
     }
   })
 })

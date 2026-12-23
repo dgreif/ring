@@ -23,7 +23,12 @@ import {
   H264Profile,
   SRTPCryptoSuites,
 } from 'homebridge'
-import { logDebug, logError, logInfo } from 'ring-client-api/util'
+import {
+  delay as wait,
+  logDebug,
+  logError,
+  logInfo,
+} from 'ring-client-api/util'
 import { debounceTime, delay, take } from 'rxjs/operators'
 import { interval, merge, of, Subject } from 'rxjs'
 import { readFile } from 'fs'
@@ -59,6 +64,20 @@ function getSessionConfig(srtpOptions: SrtpOptions) {
     },
     profile: 1,
   }
+}
+
+// How long a motion or doorbell event waits for its snapshot
+const maxEventSnapshotWaitMs = 2000,
+  // How long HomeKit's snapshot request waits for one that is already loading
+  maxRequestSnapshotWaitMs = 3000,
+  placeholders: { [filePath: string]: Promise<Buffer> } = {}
+
+// The offline and blocked images never change, so read each one only once
+function readPlaceholder(filePath: string) {
+  return (placeholders[filePath] ??= readFileAsync(filePath).catch((e) => {
+    delete placeholders[filePath]
+    throw e
+  }))
 }
 
 class StreamingSessionWrapper {
@@ -158,7 +177,13 @@ class StreamingSessionWrapper {
     let runningTimestamp: number
 
     this.transcodedAudioSplitter.addMessageHandler(({ message }) => {
-      const rtp: RtpPacket | undefined = RtpPacket.deSerialize(message)
+      let rtp: RtpPacket
+      try {
+        rtp = RtpPacket.deSerialize(message)
+      } catch {
+        // deSerialize will sometimes fail, but the errors can be ignored
+        return null
+      }
 
       // For some reason HAP uses RFC 3550 timestamps instead of following RTP Paylod
       // Format for Opus Speech and Audio Codec from RFC 7587 like everyone else.
@@ -327,7 +352,11 @@ class StreamingSessionWrapper {
 export class CameraSource implements CameraStreamingDelegate {
   public controller
   private sessions: { [sessionKey: string]: StreamingSessionWrapper } = {}
+  // Streams still waiting on Ring; `stopped` is set if HomeKit gives up first
+  private preparing: { [sessionKey: string]: { stopped: boolean } } = {}
   private cachedSnapshot?: Buffer
+  private snapshotExpiry?: ReturnType<typeof setTimeout>
+  private snapshotsFailing = false
   private ringCamera
 
   constructor(ringCamera: RingCamera) {
@@ -376,6 +405,27 @@ export class CameraSource implements CameraStreamingDelegate {
     })
   }
 
+  private eventSnapshot?: Promise<unknown>
+
+  /**
+   * Loads the snapshot that goes with a motion or doorbell event, but waits only
+   * briefly so the event is not held up. Resolves false if it is still loading;
+   * a snapshot request from HomeKit then waits for it.
+   */
+  async loadSnapshotForEvent(imageUuid?: string) {
+    const load = this.loadSnapshot(imageUuid).finally(() => {
+      if (this.eventSnapshot === load) {
+        this.eventSnapshot = undefined
+      }
+    })
+    this.eventSnapshot = load
+
+    return await Promise.race([
+      load.then(() => true),
+      wait(maxEventSnapshotWaitMs).then(() => false),
+    ])
+  }
+
   private previousLoadSnapshotPromise?: Promise<any>
   async loadSnapshot(imageUuid?: string) {
     // cache a promise of the snapshot load
@@ -396,7 +446,6 @@ export class CameraSource implements CameraStreamingDelegate {
     }
   }
 
-  fn = 1
   private async loadAndCacheSnapshot(imageUuid?: string) {
     const start = Date.now()
     logDebug(
@@ -413,14 +462,18 @@ export class CameraSource implements CameraStreamingDelegate {
       if (previousSnapshot !== newSnapshot) {
         // Keep the snapshots in cache 2 minutes longer than their lifetime
         // This allows users on LTE with wired camera to get snapshots each 60 second pull even though the cached snapshot is out of date
-        setTimeout(
+        clearTimeout(this.snapshotExpiry)
+        this.snapshotExpiry = setTimeout(
           () => {
-            if (this.cachedSnapshot === newSnapshot) {
-              this.cachedSnapshot = undefined
-            }
+            this.cachedSnapshot = undefined
           },
           this.ringCamera.snapshotLifeTime + 2 * 60 * 1000,
         )
+      }
+
+      if (this.snapshotsFailing) {
+        this.snapshotsFailing = false
+        logInfo(`Snapshots for ${this.ringCamera.name} are working again`)
       }
 
       logDebug(
@@ -430,6 +483,17 @@ export class CameraSource implements CameraStreamingDelegate {
       )
     } catch (e: any) {
       this.cachedSnapshot = undefined
+
+      // One info line when snapshots change between working and failing
+      if (!this.snapshotsFailing) {
+        this.snapshotsFailing = true
+        logInfo(
+          `Snapshots for ${this.ringCamera.name} are failing: ${
+            typeof e?.message === 'string' ? e.message : String(e)
+          }`,
+        )
+      }
+
       logDebug(
         `Failed to cache snapshot for ${
           this.ringCamera.name
@@ -441,19 +505,19 @@ export class CameraSource implements CameraStreamingDelegate {
       )
 
       // log additioanl snapshot error message if one is present
-      if (e.message.includes('Snapshot')) {
+      if (typeof e?.message === 'string' && e.message.includes('Snapshot')) {
         logDebug(e.message)
       }
     }
   }
 
-  private getCurrentSnapshot() {
+  private async getCurrentSnapshot() {
     if (this.ringCamera.isOffline) {
-      return readFileAsync(cameraOfflinePath)
+      return readPlaceholder(cameraOfflinePath)
     }
 
     if (this.ringCamera.snapshotsAreBlocked) {
-      return readFileAsync(snapshotsBlockedPath)
+      return readPlaceholder(snapshotsBlockedPath)
     }
 
     logDebug(
@@ -462,8 +526,19 @@ export class CameraSource implements CameraStreamingDelegate {
       } for ${this.ringCamera.name}`,
     )
 
-    if (!this.ringCamera.hasSnapshotWithinLifetime) {
-      this.loadSnapshot().catch(logError)
+    // A snapshot for a new event is worth waiting for, even with an older one cached
+    let loading = this.eventSnapshot
+
+    if (!this.ringCamera.hasSnapshotWithinLifetime || !this.cachedSnapshot) {
+      const load = this.loadSnapshot()
+      load.catch(logError)
+      if (!this.cachedSnapshot) {
+        loading ??= load
+      }
+    }
+
+    if (loading) {
+      await Promise.race([loading, wait(maxRequestSnapshotWaitMs)])
     }
 
     // may or may not have a snapshot cached
@@ -499,14 +574,25 @@ export class CameraSource implements CameraStreamingDelegate {
     const start = Date.now()
     logInfo(`Preparing Live Stream for ${this.ringCamera.name}`)
 
+    const pending = { stopped: false }
+    this.preparing[request.sessionID] = pending
+
     try {
-      const liveCall = await this.ringCamera.startLiveCall(),
-        session = new StreamingSessionWrapper(
-          liveCall,
-          request,
-          this.ringCamera,
-          start,
-        )
+      const liveCall = await this.ringCamera.startLiveCall()
+
+      if (pending.stopped) {
+        // HomeKit no longer wants this stream, so do not leave the call running
+        liveCall.stop()
+        callback(new Error('Stream was stopped before it was ready'))
+        return
+      }
+
+      const session = new StreamingSessionWrapper(
+        liveCall,
+        request,
+        this.ringCamera,
+        start,
+      )
 
       this.sessions[request.sessionID] = session
 
@@ -538,6 +624,10 @@ export class CameraSource implements CameraStreamingDelegate {
       )
       logError(e)
       callback(e)
+    } finally {
+      if (this.preparing[request.sessionID] === pending) {
+        delete this.preparing[request.sessionID]
+      }
     }
   }
 
@@ -547,7 +637,17 @@ export class CameraSource implements CameraStreamingDelegate {
   ) {
     const sessionID = request.sessionID,
       session = this.sessions[sessionID],
-      requestType = request.type
+      requestType = request.type,
+      pending = this.preparing[sessionID]
+
+    if (requestType === 'stop' && !session && pending) {
+      logInfo(
+        `Live Stream for ${this.ringCamera.name} stopped before it was ready`,
+      )
+      pending.stopped = true
+      callback()
+      return
+    }
 
     if (!session) {
       callback(new Error('Cannot find session for stream ' + sessionID))

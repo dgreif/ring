@@ -7,6 +7,7 @@ import {
   RingDeviceType,
   RingIntercom,
 } from 'ring-client-api'
+import { join } from 'node:path'
 import { hap } from './hap.ts'
 import type {
   API,
@@ -29,6 +30,12 @@ import {
   controlCenterDisplayName,
   debug,
   getSystemId,
+  configContainsToken,
+  isConfigWritable,
+  readRefreshTokenBackup,
+  removeLeftoverTempFiles,
+  saveRefreshTokenBackup,
+  tokenFingerprint,
   updateHomebridgeConfig,
 } from './config.ts'
 import { Beam } from './beam.ts'
@@ -53,6 +60,15 @@ import { Thermostat } from './thermostat.ts'
 import { UnknownZWaveSwitchSwitch } from './unknown-zwave-switch.ts'
 import { Intercom } from './intercom.ts'
 import { Valve } from './valve.ts'
+import type { StatusDevice } from './status-file.ts'
+import {
+  buildStatusFile,
+  classifyConnectError,
+  getPluginVersion,
+  readStatusFile,
+  writeStatusFile,
+} from './status-file.ts'
+import { findUnknownSettings, readSchemaKeys } from './unknown-settings.ts'
 
 const ignoreHiddenDeviceTypes: string[] = [
   RingDeviceType.RingNetAdapter,
@@ -202,8 +218,8 @@ export class RingPlatform implements DynamicPlatformPlugin {
 
     if (!config.disableLogs) {
       useLogger({
-        logInfo(message) {
-          log.info(message)
+        logInfo(...m) {
+          log.info(m.join(' '))
         },
         logError(message) {
           log.error(message)
@@ -216,12 +232,26 @@ export class RingPlatform implements DynamicPlatformPlugin {
       return
     }
 
+    const schemaKeys = readSchemaKeys()
+    if (schemaKeys) {
+      findUnknownSettings(config, schemaKeys).forEach((message) =>
+        log.warn(message),
+      )
+    }
+
     config.cameraStatusPollingSeconds = config.cameraStatusPollingSeconds ?? 20
     config.locationModePollingSeconds = config.locationModePollingSeconds ?? 20
 
     this.api.on('didFinishLaunching', () => {
       this.log.debug('didFinishLaunching')
       if (config.refreshToken) {
+        removeLeftoverTempFiles(api.user.configPath())
+        removeLeftoverTempFiles(join(api.user.storagePath(), '.ring.json'))
+        this.checkConfigWritable()
+        this.useNewerBackupToken()
+        logInfo(
+          `Using the Ring login token saved in config.json (fingerprint ${tokenFingerprint(config.refreshToken)})`,
+        )
         this.connectToApiOnLaunch()
       } else {
         this.log.warn(
@@ -251,6 +281,15 @@ export class RingPlatform implements DynamicPlatformPlugin {
         }
       })
       .catch((e) => {
+        if (
+          /refresh token is not valid|corrupted/i.test(String(e?.message ?? e))
+        ) {
+          this.log.error(
+            'Ring rejected the saved refresh token. Open the Ring plugin settings in Homebridge, click "Generate New Refresh Token", save, and restart Homebridge. See https://github.com/dgreif/ring/wiki/Refresh-Tokens',
+          )
+          return
+        }
+
         this.log.error('Error connecting to API')
         this.log.error(e)
 
@@ -294,6 +333,60 @@ export class RingPlatform implements DynamicPlatformPlugin {
     return !this.isShuttingDown && this.activeRingApi === ringApi
   }
 
+  /**
+   * Ring replaces the login token as it is used, and the new one is saved to
+   * config.json. Warn up front if that file cannot be written, but carry on.
+   */
+  private checkConfigWritable() {
+    if (!isConfigWritable(this.api)) {
+      this.log.error(
+        `The new Ring login token cannot be saved because ${this.api.user.configPath()} is not writable, so Homebridge will need a new token after the next restart. The usual cause is file permissions or a read-only Docker mount.`,
+      )
+    }
+  }
+
+  /**
+   * If config.json still holds a token that a newer one has replaced (the save
+   * to config.json failed, or the settings page wrote an old config back), use
+   * the newer token from the backup in .ring.json and try to fix config.json.
+   * The old token no longer works with Ring, so keeping it would mean a 401.
+   */
+  private useNewerBackupToken() {
+    const current = this.config.refreshToken
+    if (!current) {
+      return
+    }
+
+    const backup = readRefreshTokenBackup(
+      this.api.user.storagePath(),
+      current,
+      () =>
+        this.log.warn(
+          'Could not read the Ring login token backup in .ring.json, so it will not be used. This is only a problem if config.json holds an out-of-date token.',
+        ),
+    )
+
+    if (!backup || backup.refreshToken === current) {
+      return
+    }
+
+    const newer = backup.refreshToken,
+      note = `config.json holds an out-of-date Ring login token (fingerprint ${tokenFingerprint(current)}); using the newer backup (fingerprint ${tokenFingerprint(newer)}).`
+    this.config.refreshToken = newer
+
+    try {
+      updateHomebridgeConfig(this.api, (contents) =>
+        contents.split(current).join(newer),
+      )
+      this.lastPersistedRefreshToken = newer
+      this.log.info(`${note} config.json has been updated.`)
+    } catch {
+      this.log.warn(
+        `${note} config.json could not be updated, so this will happen again at the next restart.`,
+      )
+    }
+  }
+
   private persistRefreshTokens(ringApi: RingApi) {
     ringApi.onRefreshTokenUpdated.subscribe(
       ({ oldRefreshToken, newRefreshToken }) => {
@@ -310,19 +403,43 @@ export class RingPlatform implements DynamicPlatformPlugin {
           const refreshTokenToReplace =
             this.lastPersistedRefreshToken ?? oldRefreshToken
           let hasRefreshToken = false
+
+          // Keep a second copy first, so a failed save to config.json can be
+          // repaired at the next start
+          try {
+            saveRefreshTokenBackup(this.api.user.storagePath(), {
+              refreshToken: newRefreshToken,
+              replacedRefreshToken: refreshTokenToReplace,
+            })
+          } catch {
+            this.log.warn(
+              'Could not save the backup copy of the Ring login token in .ring.json.',
+            )
+          }
           const updated = updateHomebridgeConfig(this.api, (configContents) => {
             if (configContents.includes(refreshTokenToReplace)) {
               hasRefreshToken = true
-              return configContents.replace(
-                refreshTokenToReplace,
-                newRefreshToken,
-              )
+              // every copy of the old token (for example two Ring blocks)
+              // must change
+              return configContents
+                .split(refreshTokenToReplace)
+                .join(newRefreshToken)
             }
             hasRefreshToken = configContents.includes(newRefreshToken)
             return configContents
           })
           if (updated || hasRefreshToken) {
             this.lastPersistedRefreshToken = newRefreshToken
+            const fingerprint = tokenFingerprint(newRefreshToken)
+            if (configContainsToken(this.api, newRefreshToken)) {
+              this.log.info(
+                `Ring login token saved to config.json (fingerprint ${fingerprint})`,
+              )
+            } else {
+              this.log.warn(
+                `The new Ring login token (fingerprint ${fingerprint}) was written but is not in config.json when read back. If Ring stops connecting after a restart, generate a new refresh token in the plugin settings.`,
+              )
+            }
           } else {
             this.log.warn(
               'Could not find the previous Ring refresh token in Homebridge config to replace',
@@ -348,6 +465,39 @@ export class RingPlatform implements DynamicPlatformPlugin {
     this.homebridgeAccessories[accessory.UUID] = accessory
   }
 
+  /**
+   * Writes homebridge-ring-devices.json for the settings page. A failure to
+   * write must never affect the plugin, so it is only logged.
+   */
+  private writeStatus(
+    result: Parameters<typeof buildStatusFile>[0]['result'],
+    message?: string,
+    devices?: StatusDevice[],
+  ) {
+    try {
+      const storagePath = this.api.user.storagePath()
+      writeStatusFile(
+        storagePath,
+        buildStatusFile({
+          pluginVersion: getPluginVersion(),
+          result,
+          message,
+          devices,
+          previous: devices ? null : readStatusFile(storagePath),
+        }),
+      )
+    } catch (e: any) {
+      this.log.warn(
+        `Could not write homebridge-ring-devices.json: ${e?.message ?? e}`,
+      )
+    }
+  }
+
+  private writeConnectFailure(error: unknown) {
+    const { result, message } = classifyConnectError(error)
+    this.writeStatus(result, message)
+  }
+
   async connectToApi() {
     if (this.isShuttingDown) {
       throw new Error('Cannot connect to Ring after Homebridge has shut down')
@@ -359,7 +509,9 @@ export class RingPlatform implements DynamicPlatformPlugin {
       return this.connectionPromise
     }
 
-    const { api, config } = this,
+    const { api, config } = this
+    let ringApi: RingApi
+    try {
       ringApi = new RingApi(
         {
           controlCenterDisplayName,
@@ -368,6 +520,11 @@ export class RingPlatform implements DynamicPlatformPlugin {
         },
         this.restClient,
       )
+    } catch (e) {
+      // for example a saved token that is corrupted
+      this.writeConnectFailure(e)
+      throw e
+    }
     this.activeRingApi = ringApi
     if (!this.restClient) {
       this.restClient = ringApi.restClient
@@ -381,6 +538,11 @@ export class RingPlatform implements DynamicPlatformPlugin {
         }
       })
       .catch((e) => {
+        // Any failure, not only the first request, replaces what an earlier
+        // start recorded (such as a rejected token that has since been fixed)
+        if (this.isConnectionActive(ringApi)) {
+          this.writeConnectFailure(e)
+        }
         if (this.activeRingApi === ringApi) {
           this.activeRingApi = undefined
           ringApi.disconnect({ preserveRestClient: true })
@@ -436,6 +598,15 @@ export class RingPlatform implements DynamicPlatformPlugin {
     if (!this.isConnectionActive(ringApi)) {
       return
     }
+
+    const statusDevices: StatusDevice[] = [],
+      seenUuids = new Set<string>(),
+      locationSummaries: {
+        configured: number
+        cameras: number
+        hidden: number
+        unsupported: number
+      }[] = []
 
     discoveredLocations.forEach((discovered) => {
       if (!discovered) {
@@ -500,20 +671,48 @@ export class RingPlatform implements DynamicPlatformPlugin {
       logInfo(
         `Configuring ${cameras.length} cameras and ${hapDevices.length} devices for location "${location.name}" - locationId: ${location.id}`,
       )
+      const summary = { configured: 0, cameras: 0, hidden: 0, unsupported: 0 }
+      locationSummaries.push(summary)
       hapDevices.forEach(
         ({ deviceType, device, isCamera, id, name, AccessoryClass }) => {
           const uuid = hap.uuid.generate(debugPrefix + id),
             displayName = debugPrefix + name
+          seenUuids.add(uuid)
+
+          const statusDevice: StatusDevice = {
+            locationName: location.name,
+            name,
+            deviceType,
+            id: uuid,
+            isCamera,
+            status: 'unsupported',
+          }
+          if (!ignoreHiddenDeviceTypes.includes(deviceType)) {
+            statusDevices.push(statusDevice)
+          }
+
+          if (!AccessoryClass) {
+            summary.unsupported++
+            if (!ignoreHiddenDeviceTypes.includes(deviceType)) {
+              logInfo(
+                `Hidden accessory ${uuid} ${deviceType} ${displayName}: not supported by this plugin`,
+              )
+            }
+            return
+          }
 
           if (
-            !AccessoryClass ||
             (config.hideLightGroups &&
               deviceType === RingDeviceType.BeamsLightGroupSwitch) ||
             hideDeviceIds.includes(uuid) ||
             (onlyDeviceTypes && !onlyDeviceTypes.includes(deviceType))
           ) {
+            summary.hidden++
+            statusDevice.status = 'hidden-by-settings'
             if (!ignoreHiddenDeviceTypes.includes(deviceType)) {
-              logInfo(`Hidden accessory ${uuid} ${deviceType} ${displayName}`)
+              logInfo(
+                `Hidden accessory ${uuid} ${deviceType} ${displayName}: hidden by your settings (hideDeviceIds / onlyDeviceTypes / hideLightGroups)`,
+              )
             }
             return
           }
@@ -527,40 +726,62 @@ export class RingPlatform implements DynamicPlatformPlugin {
             delete accessoryCache[uuid]
           }
 
-          const createHomebridgeAccessory = () => {
-              const accessory = new api.platformAccessory(
-                displayName,
-                uuid,
-                isCamera
-                  ? hap.Categories.CAMERA
-                  : hap.Categories.SECURITY_SYSTEM,
-              )
+          const cachedAccessory = accessoryCache[uuid]
 
+          try {
+            const homebridgeAccessory =
+                cachedAccessory ||
+                new api.platformAccessory(
+                  displayName,
+                  uuid,
+                  isCamera
+                    ? hap.Categories.CAMERA
+                    : hap.Categories.SECURITY_SYSTEM,
+                ),
+              accessory = new AccessoryClass(
+                device as any,
+                homebridgeAccessory,
+                config,
+              )
+            accessory.initBase()
+
+            // Only register a new accessory once its setup has worked, so a
+            // broken device never leaves an empty tile behind.
+            if (!cachedAccessory) {
               if (isCamera) {
                 logInfo(
                   `Configured camera ${uuid} ${deviceType} ${displayName}`,
                 )
-                externalAccessories.push(accessory)
+                logInfo(
+                  `Camera ${displayName} is a separate accessory. In the Home app, add it with the Homebridge setup code (Add Accessory, then More options).`,
+                )
+                externalAccessories.push(homebridgeAccessory)
               } else {
                 logInfo(
                   `Adding new accessory ${uuid} ${deviceType} ${displayName}`,
                 )
-                platformAccessories.push(accessory)
+                platformAccessories.push(homebridgeAccessory)
               }
+            }
 
-              return accessory
-            },
-            homebridgeAccessory =
-              accessoryCache[uuid] || createHomebridgeAccessory(),
-            accessory = new AccessoryClass(
-              device as any,
-              homebridgeAccessory,
-              config,
+            accessoryCache[uuid] = homebridgeAccessory
+            activeAccessoryIds.push(uuid)
+            summary.configured++
+            statusDevice.status = 'in-homekit'
+            if (isCamera) {
+              summary.cameras++
+            }
+          } catch (e: any) {
+            this.log.error(
+              `Could not set up ${displayName} (${deviceType}): ${
+                e?.message ?? e
+              }; skipping it`,
             )
-          accessory.initBase()
-
-          accessoryCache[uuid] = homebridgeAccessory
-          activeAccessoryIds.push(uuid)
+            // Keep its cached tile so a temporary fault does not remove it
+            if (cachedAccessory) {
+              activeAccessoryIds.push(uuid)
+            }
+          }
         },
       )
     })
@@ -568,6 +789,16 @@ export class RingPlatform implements DynamicPlatformPlugin {
     if (!this.isConnectionActive(ringApi)) {
       return
     }
+
+    // Log only: help someone whose hideDeviceIds entry never matches anything
+    // (a typo, a short Ring id instead of the long id, or a removed device).
+    ;(config.hideDeviceIds || [])
+      .filter((id) => !seenUuids.has(id))
+      .forEach((id) => {
+        this.log.warn(
+          `hideDeviceIds contains "${id}", which matches no device. Use the long id shown in the "Hidden accessory" or "Configured ..." log lines.`,
+        )
+      })
 
     if (previouslyBridgedCameras.length) {
       api.unregisterPlatformAccessories(
@@ -600,6 +831,16 @@ export class RingPlatform implements DynamicPlatformPlugin {
         )
         .map((id) => this.homebridgeAccessories[id])
 
+    // A cached tile does not record which location it came from, so the removed
+    // count is the overall one and is the same on every location's line.
+    locationSummaries.forEach(
+      ({ configured, cameras, hidden, unsupported }) => {
+        logInfo(
+          `Ring: ${configured} in HomeKit (${cameras} cameras), ${hidden} hidden by your settings, ${unsupported} not supported, ${staleAccessories.length} removed.`,
+        )
+      },
+    )
+
     staleAccessories.forEach((staleAccessory) => {
       logInfo(
         `Removing stale cached accessory ${staleAccessory.UUID} ${staleAccessory.displayName}`,
@@ -613,6 +854,8 @@ export class RingPlatform implements DynamicPlatformPlugin {
         staleAccessories,
       )
     }
+
+    this.writeStatus('ok', undefined, statusDevices)
 
     cachedAccessoryIds.forEach((cachedId) => {
       if (!activeAccessoryIds.includes(cachedId)) {

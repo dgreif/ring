@@ -1,7 +1,38 @@
+<div
+  id="ring-status-banner"
+  class="alert"
+  role="status"
+  style="display: none"
+></div>
+
 <button id="ring-new-token" class="btn btn-link m-0 p-0" style="display: none">
-  <i class="fa fa-redo mr-2"></i>
+  <i class="fa fa-redo me-2"></i>
   Generate New Refresh Token
 </button>
+
+<div id="ring-devices" class="mb-3" style="display: none">
+  <h5>Devices</h5>
+  <p id="ring-devices-preview" class="mb-2"></p>
+  <p id="ring-devices-empty" class="text-muted" style="display: none">
+    No device list yet. Restart Homebridge after saving and it will appear here.
+  </p>
+  <table class="table table-sm" id="ring-devices-table" style="display: none">
+    <thead>
+      <tr>
+        <th>Name</th>
+        <th>Type</th>
+        <th>Location</th>
+        <th>Status</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody id="ring-devices-body"></tbody>
+  </table>
+  <p class="text-muted small">
+    Hide and Show change the Hide Device ID setting. Press Save, then restart
+    Homebridge, to apply.
+  </p>
+</div>
 
 <h4
   id="ring-link-account-header"
@@ -24,6 +55,111 @@
   if (!linkAccountHeader) {
     homebridge.toast.error('no ring-link-account-header element found!')
     throw new Error('no ring-link-account-header element found!')
+  }
+
+  /**
+   * Show what the plugin recorded the last time it connected to Ring.
+   * The text and colour come from the server (status-banner.ts); only the
+   * time is formatted here, in the viewer's own time zone.
+   */
+  async function showStatusBanner() {
+    const element = document.getElementById('ring-status-banner')
+    if (!element) {
+      return
+    }
+
+    try {
+      /** @type {{ banner: { level: string, text: string, at?: string } }} */
+      const { banner } = await homebridge.request('/status')
+      const time = banner.at ? new Date(banner.at).toLocaleString() : ''
+      element.textContent = banner.text.replace('{time}', time)
+      element.className = `alert alert-${banner.level}`
+      element.style.setProperty('display', 'block')
+    } catch {
+      // The banner is optional, so a failure here must not break the settings page
+      element.style.setProperty('display', 'none')
+    }
+  }
+  showStatusBanner()
+
+  const statusLabels = {
+    'in-homekit': 'In HomeKit',
+    'hidden-by-settings': 'Hidden by settings',
+    unsupported: 'Not supported',
+  }
+
+  /**
+   * Show the table of devices the plugin recorded at startup. All the
+   * decisions (rows, buttons, preview, the new Hide Device ID list) come from
+   * the server (device-picker.ts). This only draws them, and writes the new
+   * hideDeviceIds back into the settings without touching any other setting.
+   * @param {{ action: 'hide' | 'show', id: string }} [change]
+   */
+  async function renderDevices(change) {
+    const section = document.getElementById('ring-devices')
+    const body = document.getElementById('ring-devices-body')
+    const table = document.getElementById('ring-devices-table')
+    const empty = document.getElementById('ring-devices-empty')
+    const preview = document.getElementById('ring-devices-preview')
+    if (!section || !body || !table || !empty || !preview) {
+      return
+    }
+
+    try {
+      const [config, ...otherConfigs] = await homebridge.getPluginConfig()
+      const view = await homebridge.request('/devices', {
+        hideDeviceIds: config?.hideDeviceIds,
+        change,
+      })
+
+      if (change) {
+        await homebridge.updatePluginConfig([
+          { ...config, hideDeviceIds: view.hideDeviceIds },
+          ...otherConfigs,
+        ])
+      }
+
+      body.textContent = ''
+      for (const row of view.rows) {
+        const tr = document.createElement('tr')
+        const status = row.inHiddenList
+          ? 'Hidden (Hide Device ID)'
+          : statusLabels[row.status] || row.status
+        for (const text of [
+          row.name,
+          row.deviceType,
+          row.locationName,
+          status,
+        ]) {
+          const td = document.createElement('td')
+          td.textContent = text
+          tr.appendChild(td)
+        }
+        const actionCell = document.createElement('td')
+        if (row.action) {
+          const button = document.createElement('button')
+          button.type = 'button'
+          button.className = 'btn btn-sm btn-outline-secondary'
+          button.textContent = row.action === 'hide' ? 'Hide' : 'Show'
+          button.addEventListener('click', () =>
+            renderDevices({ action: row.action, id: row.id }),
+          )
+          actionCell.appendChild(button)
+        }
+        tr.appendChild(actionCell)
+        body.appendChild(tr)
+      }
+
+      preview.textContent = view.preview
+      table.style.setProperty('display', view.rows.length ? 'table' : 'none')
+      empty.style.setProperty('display', view.rows.length ? 'none' : 'block')
+      section.style.setProperty('display', 'block')
+    } catch (/** @type {any} */ e) {
+      // The table is optional, so a failure here must not break the settings page
+      // eslint-disable-next-line no-console
+      console.error(e)
+      section.style.setProperty('display', 'none')
+    }
   }
 
   newTokenButton.addEventListener('click', () => {
@@ -56,7 +192,10 @@
       { ...config, refreshToken },
       ...otherConfigs,
     ])
-    homebridge.toast.success('Refresh Token Updated', 'Ring Login Successful')
+    homebridge.toast.success(
+      'Token added. Click Save at the bottom, then restart the Ring plugin.',
+      'Ring Login Successful',
+    )
     showStandardForm()
   }
 
@@ -64,13 +203,21 @@
     newTokenButton?.style.setProperty('display', 'block')
     linkAccountHeader?.style.setProperty('display', 'none')
     homebridge.showSchemaForm()
+    renderDevices()
   }
 
-  function showLoginForm() {
+  async function showLoginForm() {
+    // Offer a Cancel button only when there is an existing token to go back to
+    const [existingConfig] = await homebridge.getPluginConfig()
+    const hasToken = Boolean(existingConfig?.refreshToken)
+
     // Hide the standard form
     newTokenButton?.style.setProperty('display', 'none')
     linkAccountHeader?.style.setProperty('display', 'block')
     homebridge.hideSchemaForm()
+    document
+      .getElementById('ring-devices')
+      ?.style.setProperty('display', 'none')
 
     // Create a new login form
     const form = homebridge.createForm(
@@ -99,7 +246,10 @@
       },
       {},
       'Log In',
+      hasToken ? 'Cancel' : undefined,
     )
+
+    form.onCancel(() => showStandardForm())
 
     form.onSubmit(async ({ email, password }) => {
       homebridge.showSpinner()
@@ -177,4 +327,58 @@
 
     form.onCancel(() => showLoginForm())
   }
+</script>
+
+<div id="ring-support" class="mt-3">
+  <button id="ring-support-button" class="btn btn-link m-0 p-0">
+    <i class="fa fa-copy me-2"></i>
+    Copy support info
+  </button>
+  <div id="ring-support-box" style="display: none">
+    <p id="ring-support-hint" class="small mb-1"></p>
+    <textarea
+      id="ring-support-text"
+      class="form-control"
+      rows="12"
+      readonly
+    ></textarea>
+  </div>
+</div>
+
+<script type="module">
+  const { homebridge } = window
+  const supportButton = document.getElementById('ring-support-button')
+  const supportBox = document.getElementById('ring-support-box')
+  const supportText = document.getElementById('ring-support-text')
+  const supportHint = document.getElementById('ring-support-hint')
+
+  supportButton?.addEventListener('click', async () => {
+    homebridge.showSpinner()
+
+    try {
+      const [config] = await homebridge.getPluginConfig()
+      // The server removes tokens, emails and passwords before replying
+      const text = await homebridge.request('/support-info', { config })
+
+      supportText.value = text
+      supportBox.style.setProperty('display', 'block')
+
+      try {
+        await navigator.clipboard.writeText(text)
+        supportHint.textContent = 'Copied. You can paste it into your report.'
+      } catch {
+        // The clipboard can be blocked inside the settings window
+        supportText.focus()
+        supportText.select()
+        supportHint.textContent =
+          'Could not copy automatically. The text is selected: press Ctrl+C (Cmd+C on Mac) to copy it.'
+      }
+    } catch (/** @type {any} */ e) {
+      // eslint-disable-next-line no-console
+      console.error(e)
+      homebridge.toast.error(e.message, 'Could not get support info')
+    } finally {
+      homebridge.hideSpinner()
+    }
+  })
 </script>

@@ -67,7 +67,14 @@ export class LocationModeSwitch extends BaseAccessory<Location> {
       },
       getCurrentState = async () => getStateFromMode(await getCurrentMode())
 
+    // onLocationMode replays nothing until Ring has reported a mode, so track
+    // whether one is known yet and answer GETs straight away if not.
+    let modeKnown = false
+    const notAvailable = () =>
+      new hap.HapStatusError(hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE)
+
     location.onLocationMode.pipe(distinctUntilChanged()).subscribe((mode) => {
+      modeKnown = true
       const state = getStateFromMode(mode)
 
       if (state === this.targetState) {
@@ -88,6 +95,9 @@ export class LocationModeSwitch extends BaseAccessory<Location> {
           logError('Failed to retrieve location mode for ' + location.name)
           logError(e)
         })
+        if (!modeKnown) {
+          return callback(notAvailable())
+        }
         const state = await getCurrentState()
 
         if (state === this.targetState) {
@@ -101,6 +111,9 @@ export class LocationModeSwitch extends BaseAccessory<Location> {
     targetState.on(
       CharacteristicEventTypes.GET,
       async (callback: CharacteristicGetCallback) => {
+        if (this.targetState === undefined && !modeKnown) {
+          return callback(notAvailable())
+        }
         callback(
           null,
           this.targetState !== undefined

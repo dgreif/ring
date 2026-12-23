@@ -12,3 +12,6 @@
   skill's "Pick a mode" section.
 - Never ask for or type a Ring password or 2FA code. The user creates
   tokens themselves (see the skill's Live mode section).
+- Always put a needed clarification or decision to the user as a Claude
+  question (the AskUserQuestion tool), never only in prose. This is a standing
+  rule for this repository.

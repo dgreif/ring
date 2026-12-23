@@ -14,6 +14,7 @@ chime controls where the hardware supports them.
 - `cam-in-home` switches the doorbell's mechanical or digital chime with `Front Door/Front Door In-Home Doorbell/On`, sending `PUT /clients_api/doorbots/<id> {doorbot:{settings:{chime_settings:{enable}}}}`. Hidden by `hideInHomeDoorbellSwitch`.
 - `cam-snapshot` serves the tile thumbnail from `GET /snapshots/next/<id>`.
 - `cam-stream` serves live view through a Ring WebRTC session and FFmpeg (`ffmpegPath`).
+- `cam-rotation` turns a camera's snapshots and live video by 90, 180 or 270 degrees clockwise when its UUID is listed in `cameraRotations`. Snapshots are re-encoded by FFmpeg once per cached snapshot. Rotated live video is decoded, rotated and encoded by FFmpeg (`libx264`), which sends it to HomeKit itself. Without a rotation, video packets are forwarded untouched.
 - `cam-battery` adds a Battery service on cameras that report a battery level.
 
 Light, siren and in-home doorbell state is refreshed by polling every
@@ -47,6 +48,7 @@ Preconditions:
 - **Siren.** Flip the siren on, then off. Run `$R set "Garage Cam/Garage Cam Siren/On" true`, then `false`. Events show `siren {state:"on"}` then `{state:"off"}`.
 - **In-home chime off.** Flip In-Home Doorbell off. Run `$R set "Front Door/Front Door In-Home Doorbell/On" false` then `$R wait "Front Door/Front Door In-Home Doorbell/On" false --timeout 15`. Events show `camera-update {settings:{chime_settings:{enable:false}}}`.
 - **Snapshot.** Open the camera tile. Run `$R snapshot "Front Door"`. It returns a `path` under the run dir's `snapshots/` with a 320x180 JPEG.
+- **Rotated snapshot.** Front door camera is mounted sideways. Find its UUID with `$R logs --grep "Configured camera"`, then run `$R launch fake --restart --scenario cameras-only --platform-config '{"cameraRotations":[{"deviceId":"<uuid>","rotation":90}]}'` and `$R snapshot "Cabin Door"`. The JPEG is 180x320 instead of 320x180, and `$R snapshot "Cabin Yard"` is still 320x180.
 - **Hide options.** Launch with every camera hide option. `$R accessories` lists `Cabin Door` with only a Doorbell service and no camera switches or motion sensors.
 
 ## Gotchas
@@ -79,6 +81,8 @@ Preconditions:
 - The fake serves a placeholder JPEG for snapshots. `ring-ctl` has no stream
   command and live streaming can't be faked. Prove streaming changes in live
   mode with the user watching the Home app.
+- `cameraRotations` only applies to snapshots taken by the camera. The
+  bundled "camera offline" and "snapshots blocked" images are served upright.
 - The `ring-client-api` doorbell fixture has no in-home chime. The `default`
   scenario adds a mechanical one so the in-home doorbell switch exists.
 - `accessories` hides camera Microphone, Speaker and stream-management

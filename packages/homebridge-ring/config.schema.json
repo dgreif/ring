@@ -120,6 +120,38 @@
           "type": "string"
         }
       },
+      "cameraRotations": {
+        "title": "Camera Rotations",
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "deviceId": {
+              "title": "Device ID",
+              "type": "string"
+            },
+            "rotation": {
+              "title": "Rotation",
+              "type": "integer",
+              "oneOf": [
+                {
+                  "title": "90° clockwise",
+                  "enum": [90]
+                },
+                {
+                  "title": "180°",
+                  "enum": [180]
+                },
+                {
+                  "title": "90° counterclockwise",
+                  "enum": [270]
+                }
+              ]
+            }
+          },
+          "required": ["deviceId", "rotation"]
+        }
+      },
       "locationIds": {
         "title": "Location ID",
         "type": "array",
@@ -189,6 +221,35 @@
         {
           "type": "help",
           "helpvalue": "<p>If you would like to hide individual devices in HomeKit, enter the desired device IDs above.  The ID for each device is logged every time homebridge starts.</p>"
+        },
+        {
+          "key": "cameraRotations",
+          "add": "Add Another Camera Rotation",
+          "type": "array",
+          "items": [
+            {
+              "type": "div",
+              "displayFlex": true,
+              "flex-direction": "row",
+              "items": [
+                {
+                  "key": "cameraRotations[].deviceId",
+                  "flex": "4 4 200px",
+                  "notitle": true,
+                  "placeholder": "Device ID"
+                },
+                {
+                  "key": "cameraRotations[].rotation",
+                  "flex": "2 2 100px",
+                  "notitle": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "help",
+          "helpvalue": "<p>If a camera is mounted sideways or upside down, enter its device ID above and choose how far its snapshots and live video should be turned.  The ID for each device is logged every time homebridge starts.  Rotated live video is encoded again by ffmpeg, which uses more CPU while streaming.</p>"
         },
         {
           "key": "locationIds",

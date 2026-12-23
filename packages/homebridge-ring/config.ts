@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from 'fs'
 import type { API } from 'homebridge'
 import { createHash, randomBytes } from 'crypto'
 import { join } from 'path'
+import type { CameraRotationConfig } from './camera-rotation.ts'
 
 const systemIdFileName = '.ring.json'
 export const controlCenterDisplayName = 'homebridge-ring'
@@ -10,6 +11,7 @@ export const controlCenterDisplayName = 'homebridge-ring'
 export interface RingPlatformConfig extends RingApiOptions {
   alarmOnEntryDelay?: boolean
   beamDurationSeconds?: number
+  cameraRotations?: CameraRotationConfig[]
   ffmpegPath?: string
   hideLightGroups?: boolean
   hideDoorbellSwitch?: boolean

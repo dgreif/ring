@@ -71,6 +71,9 @@ Only include an optional parameter if you actually need it. Default behavior wit
   "hideInHomeDoorbellSwitch": true,
   "hideAlarmSirenSwitch": true,
   "avoidSnapshotBatteryDrain": true,
+  "cameraRotations": [
+    { "deviceId": "6cced7a7-06df-4f18-b3af-291c89854d60", "rotation": 90 }
+  ],
   "cameraStatusPollingSeconds": 20,
   "locationModePollingSeconds": 20,
   "locationIds": [
@@ -95,6 +98,7 @@ Only include an optional parameter if you actually need it. Default behavior wit
 | `showPanicButtons` | `false` | Creates a new `Panic Buttons` device in HomeKit with `Burglar Alarm` and `Fire Alarm` switches. **Use these at your own risk. I do not guarantee functionality in case of emergency, nor do I take responsibility for any false alarms**. These function just like the SOS sliders in the Ring app. |
 | `nightModeBypassFor` | no Night Mode | Allows you to use Night mode to "Bypass and Arm" a Ring Alarm. Can be set to `all` for Away or `some` for Home. If set and Night mode is activated from HomeKit, any open contact sensors will automatically be bypassed. |
 | `avoidSnapshotBatteryDrain` | false | Causes snapshots for battery cameras to be fetched at a minimum 10 minute interval to avoid draining the battery. |
+| `cameraRotations` | `[]` | Rotates the snapshots and live video of cameras that are mounted sideways or upside down. Each entry needs the `deviceId` of a camera (logged when homebridge starts, same as `hideDeviceIds`) and a clockwise `rotation` of `90`, `180` or `270` degrees. Live video from a rotated camera has to be encoded again by `ffmpeg` (`libx264`), which uses more CPU while streaming and can add a short delay when opening the stream. Cameras without a rotation are not affected. |
 | `cameraStatusPollingSeconds` | `20` | How frequently to poll for updates to your cameras and chimes (in seconds). Information like light/siren/volume/snooze status do not update in real time and need to be requested periodically. |
 | `locationModePollingSeconds` | `20` | How frequently to poll for location mode updates (in seconds). This is only useful if you are using location modes to control camera settings and want to keep an up-to-date reference of the current mode for each location. Polling is automatically disabled for locations equipped with a Ring Alarm. Will hide Location Mode switch if set to `0` |
 | `locationIds` | All Locations | Use this option if you only want a subset of your locations to appear in HomeKit. If this option is not included, all of your locations will be added to HomeKit (which is what most users will want to do). |
@@ -110,6 +114,7 @@ The plugin supports all Ring camera models, as well as ONVIF cameras connected v
 - Camera Feed
   - Shows a snapshot from the camera while viewing the room in Home. There are limitations on when battery cameras can take snapshots. See [the Snapshot Limitations Wiki](https://github.com/dgreif/ring/wiki/Snapshot-Limitations) for details.
   - Shows a live feed from the camera if you click on it. The feed supports video and 2-way audio, but requires that you have `ffmpeg` with `libfdk_aac` installed. A pre-built `ffmpeg` will be automatically installed on most platforms using `ffmpeg-for-homebridge`. See the [FFmpeg wiki](https://github.com/dgreif/ring/wiki/FFmpeg) for details. 2-way audio may not work for ONVIF cameras.
+  - Can be rotated with `cameraRotations` if the camera is mounted sideways or upside down
 - Motion Sensor
   - Can be hidden with `hideCameraMotionSensor`
 - Light (if camera is equipped)

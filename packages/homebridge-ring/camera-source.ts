@@ -2,6 +2,7 @@ import type { RingCamera } from 'ring-client-api'
 import { hap } from './hap.ts'
 import type { SrtpOptions } from '@homebridge/camera-utils'
 import {
+  encodeSrtpOptions,
   generateSrtpOptions,
   ReturnAudioTranscoder,
   RtpSplitter,
@@ -39,11 +40,17 @@ import {
 import type { StreamingSession } from 'ring-client-api/streaming/streaming-session'
 import path from 'node:path'
 import { getMediaDirectory } from './util.ts'
+import type { CameraRotation } from './camera-rotation.ts'
+import { getRotationFilter, rotateSnapshot } from './camera-rotation.ts'
 
 const mediaDirectory = getMediaDirectory(import.meta.url),
   readFileAsync = promisify(readFile),
   cameraOfflinePath = path.join(mediaDirectory, 'camera-offline.jpg'),
-  snapshotsBlockedPath = path.join(mediaDirectory, 'snapshots-blocked.jpg')
+  snapshotsBlockedPath = path.join(mediaDirectory, 'snapshots-blocked.jpg'),
+  // Settings used when video has to be encoded again to rotate it
+  rotatedVideoQuality = 23,
+  rotatedVideoMaxBitrate = 2500,
+  rotatedVideoKeyFrameSeconds = 2
 
 function getDurationSeconds(start: number) {
   return (Date.now() - start) / 1000
@@ -74,17 +81,20 @@ class StreamingSessionWrapper {
   public prepareStreamRequest
   public ringCamera
   public start
+  private rotation
 
   constructor(
     streamingSession: StreamingSession,
     prepareStreamRequest: PrepareStreamRequest,
     ringCamera: RingCamera,
     start: number,
+    rotation?: CameraRotation,
   ) {
     this.streamingSession = streamingSession
     this.prepareStreamRequest = prepareStreamRequest
     this.ringCamera = ringCamera
     this.start = start
+    this.rotation = rotation
 
     const {
         targetAddress,
@@ -119,30 +129,33 @@ class StreamingSessionWrapper {
         }),
     )
 
-    // Periodically send a blank RTCP packet to the HomeKit video port
-    // Without this, HomeKit assumes the stream is dead after 30 second and sends a stop request
-    streamingSession.addSubscriptions(
-      interval(500).subscribe(() => {
-        const senderInfo = new RtcpSenderInfo({
-            ntpTimestamp: BigInt(0),
-            packetCount: 0,
-            octetCount: 0,
-            rtpTimestamp: 0,
-          }),
-          senderReport = new RtcpSrPacket({
-            ssrc: this.videoSsrc,
-            senderInfo: senderInfo,
-          }),
-          message = videoSrtcpSession.encrypt(senderReport.serialize())
+    // ffmpeg sends its own RTCP packets along with rotated video
+    if (!rotation) {
+      // Periodically send a blank RTCP packet to the HomeKit video port
+      // Without this, HomeKit assumes the stream is dead after 30 second and sends a stop request
+      streamingSession.addSubscriptions(
+        interval(500).subscribe(() => {
+          const senderInfo = new RtcpSenderInfo({
+              ntpTimestamp: BigInt(0),
+              packetCount: 0,
+              octetCount: 0,
+              rtpTimestamp: 0,
+            }),
+            senderReport = new RtcpSrPacket({
+              ssrc: this.videoSsrc,
+              senderInfo: senderInfo,
+            }),
+            message = videoSrtcpSession.encrypt(senderReport.serialize())
 
-        this.videoSplitter
-          .send(message, {
-            port: videoPort,
-            address: targetAddress,
-          })
-          .catch(logError)
-      }),
-    )
+          this.videoSplitter
+            .send(message, {
+              port: videoPort,
+              address: targetAddress,
+            })
+            .catch(logError)
+        }),
+      )
+    }
   }
 
   private listenForAudioPackets(startStreamRequest: StartStreamRequest) {
@@ -185,6 +198,57 @@ class StreamingSessionWrapper {
     })
   }
 
+  /**
+   * Rotating requires the video to be decoded and encoded again, so ffmpeg
+   * handles the video and sends it straight to HomeKit
+   */
+  private getRotatedVideoArguments(
+    request: StartStreamRequest,
+    rotation: CameraRotation,
+  ) {
+    const {
+      targetAddress,
+      video: { port: videoPort },
+    } = this.prepareStreamRequest
+
+    return [
+      '-map',
+      '0:v',
+      '-vcodec',
+      'libx264',
+      '-pix_fmt',
+      'yuv420p',
+      '-preset',
+      'ultrafast',
+      '-tune',
+      'zerolatency',
+      '-vf',
+      getRotationFilter(rotation),
+      // guards against a wildly high frame rate if ffmpeg fails to detect it
+      '-fpsmax',
+      request.video.fps,
+      '-crf',
+      rotatedVideoQuality,
+      '-maxrate',
+      `${rotatedVideoMaxBitrate}k`,
+      '-bufsize',
+      `${rotatedVideoMaxBitrate}k`,
+      '-force_key_frames',
+      `expr:gte(t,n_forced*${rotatedVideoKeyFrameSeconds})`,
+      '-payload_type',
+      request.video.pt,
+      '-ssrc',
+      this.videoSsrc,
+      '-f',
+      'rtp',
+      '-srtp_out_suite',
+      'AES_CM_128_HMAC_SHA1_80',
+      '-srtp_out_params',
+      encodeSrtpOptions(this.videoSrtp),
+      `srtp://${targetAddress}:${videoPort}?rtcpport=${videoPort}&pkt_size=${request.video.mtu}`,
+    ]
+  }
+
   async activate(request: StartStreamRequest) {
     let sentVideo = false
     const {
@@ -195,34 +259,38 @@ class StreamingSessionWrapper {
       videoSrtpSession = new SrtpSession(getSessionConfig(this.videoSrtp))
 
     // Set up packet forwarding for video stream
-    this.streamingSession.addSubscriptions(
-      this.streamingSession.onVideoRtp.subscribe(({ header, payload }) => {
-        header.ssrc = this.videoSsrc
-        header.payloadType = request.video.pt
+    // Rotated video is sent to HomeKit by ffmpeg instead
+    if (!this.rotation) {
+      this.streamingSession.addSubscriptions(
+        this.streamingSession.onVideoRtp.subscribe(({ header, payload }) => {
+          header.ssrc = this.videoSsrc
+          header.payloadType = request.video.pt
 
-        const encryptedPacket = videoSrtpSession.encrypt(payload, header)
+          const encryptedPacket = videoSrtpSession.encrypt(payload, header)
 
-        if (!sentVideo) {
-          sentVideo = true
-          logInfo(
-            `Received stream data from ${
-              this.ringCamera.name
-            } (${getDurationSeconds(this.start)}s)`,
-          )
-        }
+          if (!sentVideo) {
+            sentVideo = true
+            logInfo(
+              `Received stream data from ${
+                this.ringCamera.name
+              } (${getDurationSeconds(this.start)}s)`,
+            )
+          }
 
-        this.videoSplitter
-          .send(encryptedPacket, {
-            port: videoPort,
-            address: targetAddress,
-          })
-          .catch(logError)
-      }),
-    )
+          this.videoSplitter
+            .send(encryptedPacket, {
+              port: videoPort,
+              address: targetAddress,
+            })
+            .catch(logError)
+        }),
+      )
+    }
 
     const transcodingPromise = this.streamingSession.startTranscoding({
-      input: ['-vn'],
       audio: [
+        '-map',
+        '0:a',
         '-acodec',
         'libopus',
         '-application',
@@ -247,7 +315,9 @@ class StreamingSessionWrapper {
         'rtp',
         `rtp://127.0.0.1:${await this.transcodedAudioSplitter.portPromise}`,
       ],
-      video: false,
+      video: this.rotation
+        ? this.getRotatedVideoArguments(request, this.rotation)
+        : false,
       output: [],
     })
 
@@ -329,9 +399,11 @@ export class CameraSource implements CameraStreamingDelegate {
   private sessions: { [sessionKey: string]: StreamingSessionWrapper } = {}
   private cachedSnapshot?: Buffer
   private ringCamera
+  private rotation
 
-  constructor(ringCamera: RingCamera) {
+  constructor(ringCamera: RingCamera, rotation?: CameraRotation) {
     this.ringCamera = ringCamera
+    this.rotation = rotation
     this.controller = new hap.CameraController({
       cameraStreamCount: 10,
       delegate: this,
@@ -467,7 +539,30 @@ export class CameraSource implements CameraStreamingDelegate {
     }
 
     // may or may not have a snapshot cached
-    return this.cachedSnapshot
+    return this.rotateSnapshotIfNeeded(this.cachedSnapshot)
+  }
+
+  private rotatedSnapshots = new WeakMap<Buffer, Promise<Buffer>>()
+  private rotateSnapshotIfNeeded(snapshot?: Buffer) {
+    const { rotation } = this
+
+    if (!snapshot || !rotation) {
+      return snapshot
+    }
+
+    let rotatedSnapshot = this.rotatedSnapshots.get(snapshot)
+
+    if (!rotatedSnapshot) {
+      // only rotate each snapshot once, since HomeKit requests them frequently
+      rotatedSnapshot = rotateSnapshot(snapshot, rotation).catch((e) => {
+        logError(`Failed to rotate snapshot for ${this.ringCamera.name}`)
+        logError(e)
+        return snapshot
+      })
+      this.rotatedSnapshots.set(snapshot, rotatedSnapshot)
+    }
+
+    return rotatedSnapshot
   }
 
   async handleSnapshotRequest(
@@ -506,6 +601,7 @@ export class CameraSource implements CameraStreamingDelegate {
           request,
           this.ringCamera,
           start,
+          this.rotation,
         )
 
       this.sessions[request.sessionID] = session

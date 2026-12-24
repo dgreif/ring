@@ -107,10 +107,12 @@ export const RingCameraKind = {
   cocoa_doorbell: 'cocoa_doorbell',
   cocoa_doorbell_v2: 'cocoa_doorbell_v2',
   cocoa_doorbell_v3: 'cocoa_doorbell_v3',
+  cocoa_doorbell_v4: 'cocoa_doorbell_v4', // used for the Battery Doorbell 2K Plus
   cocoa_floodlight: 'cocoa_floodlight',
   cocoa_spotlight: 'cocoa_spotlight', // used for the Spotlight Cam Plus (potentially other Spotlight models)
   stickup_cam_mini: 'stickup_cam_mini',
   stickup_cam_mini_v2: 'stickup_cam_mini_v2', // used for the Indoor Cam (2nd Gen)
+  stickup_cam_mini_ptz_v1: 'stickup_cam_mini_ptz_v1', // used for the Pan-Tilt Indoor Cam
   onvif_camera: 'onvif_camera',
 } as const
 // eslint-disable-next-line no-redeclare
@@ -148,10 +150,12 @@ export const RingCameraModel: { readonly [P in RingCameraKind]: string } = {
   cocoa_doorbell: 'Doorbell Gen 2',
   cocoa_doorbell_v2: 'Battery Doorbell Plus',
   cocoa_doorbell_v3: 'Battery Doorbell Pro',
+  cocoa_doorbell_v4: 'Battery Doorbell 2K Plus',
   cocoa_floodlight: 'Floodlight Cam Plus',
   cocoa_spotlight: 'Spotlight Cam Plus',
   stickup_cam_mini: 'Indoor Cam',
   stickup_cam_mini_v2: 'Indoor Cam (2nd Gen)',
+  stickup_cam_mini_ptz_v1: 'Pan-Tilt Indoor Cam',
   onvif_camera: 'ONVIF Camera',
 }
 

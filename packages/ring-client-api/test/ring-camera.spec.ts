@@ -118,6 +118,18 @@ describe('Ring Camera', () => {
       )
     })
 
+    it('should name the Pan-Tilt Indoor Cam', () => {
+      expect(modelForKind('stickup_cam_mini_ptz_v1')).toEqual(
+        'Pan-Tilt Indoor Cam',
+      )
+    })
+
+    it('should name the Battery Doorbell 2K Plus', () => {
+      expect(modelForKind('cocoa_doorbell_v4')).toEqual(
+        'Battery Doorbell 2K Plus',
+      )
+    })
+
     it('should fall back to Unknown Model for an unrecognized kind', () => {
       expect(modelForKind('not_a_real_camera_kind')).toEqual('Unknown Model')
     })

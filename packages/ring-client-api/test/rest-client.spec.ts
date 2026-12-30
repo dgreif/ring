@@ -315,7 +315,23 @@ describe('getAuth', () => {
     })
 
     await expect(() => client.getAuth()).rejects.toThrow(
-      'Failed to fetch oauth token from Ring. Verify that your email and password are correct. (error: HTTP 406)',
+      'Failed to fetch oauth token from Ring. Ring refused the request before checking your credentials, which usually means it is temporarily blocking this network or device. Repeated attempts can extend the block, so wait before trying again. (error: HTTP 406)',
+    )
+  })
+
+  it('should still point at the credentials when a 406 carries an oauth error', async () => {
+    server.use(
+      http.post('https://oauth.ring.com/oauth/token', () =>
+        HttpResponse.json({ error: 'access_denied' }, { status: 406 }),
+      ),
+    )
+    client = new RingRestClient({
+      password,
+      email,
+    })
+
+    await expect(() => client.getAuth()).rejects.toThrow(
+      'Failed to fetch oauth token from Ring. Verify that your email and password are correct. (error: access_denied)',
     )
   })
 

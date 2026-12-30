@@ -511,13 +511,19 @@ export class RingRestClient {
           'refreshToken' in this.authOptions
             ? 'refresh token is'
             : 'email and password are',
+        // A 406 with no oauth error in the body comes from the layer in front of Ring's oauth service,
+        // which refused the request before any credentials were checked.
+        refusedBeforeCredentialCheck =
+          response.status === 406 && !('error' in responseData),
         errorMessage =
           'Failed to fetch oauth token from Ring. ' +
           ('error_description' in responseData &&
           responseData.error_description ===
             'too many requests from dependency service'
             ? 'You have requested too many 2fa codes.  Ring limits 2fa to 10 codes within 10 minutes.  Please try again in 10 minutes.'
-            : `Verify that your ${authTypeMessage} correct.`) +
+            : refusedBeforeCredentialCheck
+              ? 'Ring refused the request before checking your credentials, which usually means it is temporarily blocking this network or device. Repeated attempts can extend the block, so wait before trying again.'
+              : `Verify that your ${authTypeMessage} correct.`) +
           ` (error: ${responseError})`
       logError(requestError.response || requestError)
       logError(errorMessage)

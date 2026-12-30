@@ -127,7 +127,14 @@ export async function logDeviceData() {
 
   console.log('Successfully logged in.  Fetching devices...')
   const locations = await ringApi.getLocations(),
-    amazonKeyLocks = await ringApi.fetchAmazonKeyLocks(),
+    // Amazon Key isn't available everywhere (e.g. UK accounts get a 404), so
+    // don't let it stop the device data from being logged.
+    amazonKeyLocks = await ringApi.fetchAmazonKeyLocks().catch((e) => {
+      console.error(
+        `Unable to fetch Amazon Key locks, skipping them: ${e instanceof Error ? e.message : e}`,
+      )
+      return []
+    }),
     locationsWithDevices = await mapAsync(locations, async (location) => {
       const devices = await location.getDevices()
       return {
@@ -147,6 +154,7 @@ export async function logDeviceData() {
   stripSensitiveFields(results)
 
   console.log('\nPlease copy and paste everything AFTER THIS LINE:\n\n')
-  console.log(JSON.stringify(results))
-  process.exit(0)
+  // Wait for stdout to drain before exiting. Exiting straight after
+  // console.log truncates the output at 64 KB when stdout is a pipe.
+  process.stdout.write(JSON.stringify(results) + '\n', () => process.exit(0))
 }

@@ -22,12 +22,12 @@
   },
   "devDependencies": {
     "@changesets/changelog-github": "^2.0.1",
-    "@changesets/cli": "^3.1.0",
-    "@homebridge/hap-nodejs": "^2.3.1",
-    "@types/node": "26.6.11",
-    "prettier": "3.10.2",
-    "turbo": "^2.11.13",
-    "typescript": "~7.0.2",
+    "@changesets/cli": "^3.2.0",
+    "@homebridge/hap-nodejs": "^2.4.0",
+    "@types/node": "26.6.12",
+    "prettier": "3.10.3",
+    "turbo": "^2.11.17",
+    "typescript": "~7.1.2",
     "vitest": "^5.1.2"
   },
   "devEngines": {

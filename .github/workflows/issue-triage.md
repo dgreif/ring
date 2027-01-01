@@ -75,8 +75,8 @@ Do not apply more than one of these three to the same issue. If you take no acti
 
 Use these read-only tools before deciding anything:
 
-1. `get_issue` — read issue #${{ github.event.issue.number || github.event.inputs.issue_number }} (title, body, author, labels).
-2. `get_issue_comments` — read existing comments.
+1. `issue_read` with `method: get` — read issue #${{ github.event.issue.number || github.event.inputs.issue_number }} (title, body, author, labels).
+2. `issue_read` with `method: get_comments` — read all existing comments, following pagination before deciding that no maintainer has commented.
 3. `list_label` — get the labels that exist in this repo. Only ever apply labels from this list.
 
 Base every decision on what the issue actually says. Do not invent logs, versions, or device details.
@@ -85,7 +85,7 @@ Base every decision on what the issue actually says. Do not invent logs, version
 
 Handle these cases before anything else:
 
-- **Maintainer-owned (take no action):** the issue was opened by `dgreif` or `tsightler`, or either of them has already commented. They are the maintainers; defer to them. Apply no labels, post no comment, do not close.
+- **Maintainer-owned (take no action):** the issue was opened by `dgreif` or `tsightler`, or either of them has already commented. They are the maintainers; defer to them. Use `noop` to record the decision in the run. Apply no labels, post no comment, do not close.
 - **Author already followed the wiki:** they say they used the relevant wiki page and still have the problem. Apply `needs-triage` and stop. Do not close.
 - **Substantive live-streaming report:** a Live Streaming template issue (`live-streaming` label) with a real "Proposed Solution". That template already confirms the author read the Camera Troubleshooting wiki. Apply `needs-triage` and stop. An empty or throwaway solution like "none" or "idk" does not count; treat those as a normal streaming issue per the Step 3 table.
 - **Not confident:** you cannot place it cleanly in exactly one Step 3 category. Apply `needs-triage` and stop. Under-acting is always better than closing a real bug.
